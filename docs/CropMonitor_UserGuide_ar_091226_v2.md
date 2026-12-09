@@ -61,7 +61,19 @@ CropMonitor (اسمها في QGIS: CropMonitor Anbar) إضافة (Plugin) لبر
 
 ### 3.1 تثبيت الإضافة
 
-**الخطوات**
+الأداة منشورة مفتوحة على GitHub، ويمكن لأي موظف تحميلها:
+
+- صفحة الأداة: https://github.com/Faisalalyaseein/cropmonitor-anbar
+- ملف التحميل (ZIP) وآخر إصدار: https://github.com/Faisalalyaseein/cropmonitor-anbar/releases/latest
+
+**الطريقة أ (مستحسنة): إضافة المستودع مرة واحدة، فتصلك التحديثات تلقائياً**
+
+1. في QGIS: القائمة Plugins ثم Manage and Install Plugins ثم Settings ثم Add.
+2. الصق الرابط: `https://raw.githubusercontent.com/Faisalalyaseein/cropmonitor-anbar/main/plugins.xml`
+3. فعّل الخيار «Show also experimental plugins» (الأداة تجريبية)، ثم ابحث عن CropMonitor Anbar وثبّتها.
+
+**الطريقة ب: من ملف ZIP** (إذا كان الإنترنت ضعيفاً أو GitHub لا يفتح، يمكن نسخ الملف بالـ USB)
+
 
 1. افتح QGIS، ثم القائمة Plugins ثم Manage and Install Plugins.
 2. اختر Install from ZIP، وحدّد الملف cropmonitor_qgis_0.2.6.zip، ثم اضغط Install Plugin.
@@ -577,6 +589,8 @@ CropMonitor (اسمها في QGIS: CropMonitor Anbar) إضافة (Plugin) لبر
 عند أي خطأ آخر افتح قسم **التفاصيل (السجل)** وأرسل ما فيه لمسؤول الأداة.
 
 ## 16. بطاقة سريعة (صفحة واحدة)
+
+**رابط الأداة:** https://github.com/Faisalalyaseein/cropmonitor-anbar
 
 **قبل التشغيل**
 
