@@ -1,0 +1,18 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+# never publish: contracts, farms, samples, run results, image cache
+db/
+labeling/
+accuracy/
+cache/
+runs*/
+results/
+logs/
+*.qgz
+*.gpkg
+!qgis_plugin/cropmonitor_qgis/data/anbar_admin.gpkg

@@ -1,0 +1,753 @@
+"""The dock panel: install, choose area and season, check the plan, run, read the results. English and Arabic."""
+import datetime as dt
+import json
+import os
+import sys
+
+from qgis.core import Qgis, QgsMapLayerProxyModel, QgsProject, QgsSettings, QgsVectorLayer
+from qgis.gui import QgsFieldComboBox, QgsMapLayerComboBox
+from qgis.PyQt.QtCore import QDate, QSize, Qt, QUrl, pyqtSignal
+from qgis.PyQt.QtGui import QDesktopServices
+from qgis.PyQt.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateEdit, QDockWidget, QFileDialog, QFrame, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+                                 QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QStackedWidget, QTabWidget,
+                                 QTextBrowser, QToolButton, QVBoxLayout, QWidget, QWidgetAction)
+
+from . import env_manager, paths, results
+from .i18n import LANGS, TEXT, lang, set_lang, t
+from .runner import Job, build_config
+
+MIN_QGIS = 33400
+VIEWER_ESRI = "https://livingatlas.arcgis.com/sentinel2explorer/"      # Esri Sentinel-2 Explorer
+VIEWER_EO = "https://apps.sentinel-hub.com/eo-browser/"                  # Sentinel Hub EO Browser
+FIRST_YEAR = 2017           # the earliest season the year list offers
+try:                        # QGIS 3.32+ and QGIS 4
+    POLYGON_FILTER = Qgis.LayerFilter.PolygonLayer
+except AttributeError:
+    POLYGON_FILTER = QgsMapLayerProxyModel.PolygonLayer
+
+
+class WrapCheck(QWidget):
+    """A check box whose text wraps to the next line (a plain QCheckBox cannot, and a long text would make the panel wider than the window)."""
+    toggled = pyqtSignal(bool)
+
+    def __init__(self, checked=False):
+        super().__init__()
+        lay = QHBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(4)
+        self.cb = QCheckBox(); self.cb.setChecked(checked); self.lab = QLabel(); self.lab.setWordWrap(True)
+        self.lab.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.lab.mousePressEvent = lambda ev: self.cb.toggle() if self.cb.isEnabled() else None
+        lay.addWidget(self.cb, 0, Qt.AlignmentFlag.AlignTop); lay.addWidget(self.lab, 1)
+        self.cb.toggled.connect(self.toggled.emit)
+
+    def isChecked(self): return self.cb.isChecked()
+    def setChecked(self, v): self.cb.setChecked(v)
+    def setText(self, t_): self.lab.setText(t_)
+    def setEnabled(self, v): self.cb.setEnabled(v); self.lab.setEnabled(v)
+    def setStyleSheet(self, *_): pass
+
+
+class Fold(QWidget):
+    """A section that folds: a header with an arrow (right = closed, down = open). Closed by default so the main view stays short. Put the content in body_lay."""
+    toggled = pyqtSignal(bool)
+
+    def __init__(self, expanded=False):
+        super().__init__()
+        lay = QVBoxLayout(self); lay.setContentsMargins(0, 2, 0, 2); lay.setSpacing(2)
+        self.head = QToolButton(); self.head.setCheckable(True); self.head.setChecked(expanded); self.head.setAutoRaise(True)
+        self.head.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.head.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.head.setStyleSheet("QToolButton{border:none;border-bottom:1px solid palette(mid);font-weight:bold;text-align:left;padding:4px 2px;}")
+        lay.addWidget(self.head)
+        self.body = QFrame(); self.body_lay = QVBoxLayout(self.body); self.body_lay.setContentsMargins(14, 2, 2, 4); lay.addWidget(self.body)
+        self.head.toggled.connect(self._on)
+        self._on(expanded)
+
+    def _on(self, v):
+        self.head.setArrowType(Qt.ArrowType.DownArrow if v else Qt.ArrowType.RightArrow)
+        self.body.setVisible(v); self.toggled.emit(v)
+
+    def setTitle(self, s): self.head.setText(s)
+    def setChecked(self, v): self.head.setChecked(v)
+    def isChecked(self): return self.head.isChecked()
+
+
+class AreaPicker(QPushButton):
+    """A drop-down with check boxes: choose one or more areas. The popup has a search box. names() returns the chosen English names."""
+    changed = pyqtSignal()
+
+    def __init__(self):
+        super().__init__()
+        self.setStyleSheet("QPushButton{text-align:left;padding:5px 8px;}")
+        self.menu = QMenu(self); pane = QWidget(); v = QVBoxLayout(pane); v.setContentsMargins(6, 6, 6, 6)
+        self.ed = QLineEdit(); self.ed.setClearButtonEnabled(True); self.ed.textChanged.connect(self._filter); v.addWidget(self.ed)
+        row = QHBoxLayout(); self.b_all = QPushButton(); self.b_none = QPushButton()
+        self.b_all.clicked.connect(self._check_shown); self.b_none.clicked.connect(self.clear_checks)
+        row.addWidget(self.b_all); row.addWidget(self.b_none); v.addLayout(row)
+        self.lst = QListWidget(); self.lst.setMinimumHeight(190); self.lst.itemChanged.connect(self._update); v.addWidget(self.lst)
+        wa = QWidgetAction(self.menu); wa.setDefaultWidget(pane); self.menu.addAction(wa); self.setMenu(self.menu)
+        self.menu.aboutToShow.connect(self._about)
+        self.pane = pane
+
+    def _about(self):
+        self.pane.setMinimumWidth(max(self.width(), 300)); self.ed.setFocus()
+
+    def retext(self):
+        self.ed.setPlaceholderText(t("search_ph")); self.b_all.setText(t("sel_all")); self.b_none.setText(t("sel_none")); self._update()
+
+    def set_items(self, items):
+        self.lst.blockSignals(True); self.lst.clear(); self.ed.clear()
+        for en, label in items:
+            it = QListWidgetItem(label); it.setData(Qt.ItemDataRole.UserRole, en)
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable); it.setCheckState(Qt.CheckState.Unchecked); self.lst.addItem(it)
+        self.lst.blockSignals(False); self._update()
+
+    def names(self):
+        return [self.lst.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.lst.count()) if self.lst.item(i).checkState() == Qt.CheckState.Checked]
+
+    def set_checked(self, en_names):
+        self.lst.blockSignals(True)
+        for i in range(self.lst.count()):
+            it = self.lst.item(i); it.setCheckState(Qt.CheckState.Checked if it.data(Qt.ItemDataRole.UserRole) in en_names else Qt.CheckState.Unchecked)
+        self.lst.blockSignals(False); self._update()
+
+    def clear_checks(self):
+        self.set_checked([])
+
+    def _check_shown(self):
+        self.lst.blockSignals(True)
+        for i in range(self.lst.count()):
+            it = self.lst.item(i)
+            if not it.isHidden():
+                it.setCheckState(Qt.CheckState.Checked)
+        self.lst.blockSignals(False); self._update()
+
+    def _filter(self, text):
+        q = text.strip().lower()
+        for i in range(self.lst.count()):
+            it = self.lst.item(i); it.setHidden(bool(q) and q not in it.text().lower())
+
+    def _update(self, *_):
+        n = self.names()
+        if not n:
+            self.setText(t("choose_area"))
+        else:
+            self.setText(f"{len(n)}: " + ", ".join(n[:3]) + (" ..." if len(n) > 3 else ""))
+        self.changed.emit()
+
+
+class _Scroll(QScrollArea):
+    """A scroll area that asks for a modest size, so the dock never grows taller than the screen (the content scrolls instead)."""
+    def sizeHint(self): return QSize(400, 560)
+    def minimumSizeHint(self): return QSize(300, 200)
+
+
+class Panel(QDockWidget):
+    def __init__(self, iface):
+        super().__init__("CropMonitor", iface.mainWindow())
+        self.iface = iface
+        self.setObjectName("CropMonitorPanel")
+        self.job = None
+        self.installer = None
+        self.n_total = 1
+        self._status_fn = None; self._now_fn = None; self._stopped = False
+        self._env_v = None; self._env_old = False
+        self._build()
+        self._load_settings()
+        self.retranslate()
+        self.refresh_env()
+        self.refresh_runs()
+
+    # ------------------------------------------------------------ building
+    def _build(self):
+        root = QWidget(); lay = QVBoxLayout(root)
+        top = QHBoxLayout(); self.lbl_lang = QLabel(); self.cmb_lang = QComboBox()
+        self.cmb_lang.addItem("English", "en"); self.cmb_lang.addItem("العربية", "ar")
+        self.cmb_lang.currentIndexChanged.connect(self._lang_changed)
+        self.btn_env = QPushButton(); self.btn_env.clicked.connect(self.install)
+        top.addWidget(self.lbl_lang); top.addWidget(self.cmb_lang, 1); top.addWidget(self.btn_env); lay.addLayout(top)
+        self.lbl_env = QLabel(); self.lbl_env.setStyleSheet("color:gray;"); self.lbl_env.setWordWrap(True); lay.addWidget(self.lbl_env)
+        self.tabs = QTabWidget(); lay.addWidget(self.tabs, 1)
+        self._pages = [self._run_tab(), self._results_tab(), self._help_tab()]
+        for pg in self._pages:
+            self.tabs.addTab(pg, "")
+        self.tabs.currentChanged.connect(self._fit_tabs); self._fit_tabs()
+        sc = _Scroll(); sc.setWidgetResizable(True); sc.setFrameShape(QFrame.Shape.NoFrame)          # the panel scrolls when the window is short
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded); sc.setWidget(root)
+        # the action bar stays at the bottom, outside the scroll area, so Check plan / Run / Stop and the progress are always in view
+        self.bottom = QWidget(); bl = QVBoxLayout(self.bottom); bl.setContentsMargins(6, 4, 6, 2)
+        b = QHBoxLayout(); self.btn_plan = QPushButton(); self.btn_run = QPushButton(); self.btn_stop = QPushButton()
+        self.btn_plan.clicked.connect(self.check_plan); self.btn_run.clicked.connect(self.run); self.btn_stop.clicked.connect(self.stop)
+        self.btn_stop.setEnabled(False)
+        for x in (self.btn_plan, self.btn_run, self.btn_stop):
+            b.addWidget(x)
+        bl.addLayout(b)
+        self.bar = QProgressBar(); self.bar.setValue(0); self.bar.setMaximumHeight(16); bl.addWidget(self.bar)
+        self.lbl_now = QLabel(); self.lbl_now.setStyleSheet("color:gray;"); self.lbl_now.setWordWrap(True); self.lbl_now.hide(); bl.addWidget(self.lbl_now)
+        self.lbl_status = QLabel(); self.lbl_status.setWordWrap(True); self.lbl_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.lbl_status.setStyleSheet("QLabel{background:palette(base);border:1px solid palette(mid);border-radius:4px;padding:6px;}"); self.lbl_status.hide(); bl.addWidget(self.lbl_status)
+        foot = QWidget(); fl = QVBoxLayout(foot); fl.setContentsMargins(6, 0, 6, 4)
+        self.lbl_draft = QLabel(); self.lbl_draft.setWordWrap(True); self.lbl_draft.setStyleSheet("color:#B45309;"); fl.addWidget(self.lbl_draft)
+        box = QWidget(); cl = QVBoxLayout(box); cl.setContentsMargins(0, 0, 0, 0); cl.setSpacing(0)
+        cl.addWidget(sc, 1); cl.addWidget(self.bottom); cl.addWidget(foot)
+        self.tabs.currentChanged.connect(lambda i: self.bottom.setVisible(i == 0))
+        self.setWidget(box)
+        self.setLayoutDirection(Qt.LayoutDirection.LeftToRight)          # the layout never flips: switching language changes the text only
+
+    def _fit_tabs(self, *_):
+        """A tab widget is as tall as its tallest page; let only the page in view count, so the panel is not taller than it needs to be."""
+        cur = self.tabs.currentIndex()
+        for i, pg in enumerate(self._pages):
+            pg.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred if i == cur else QSizePolicy.Policy.Ignored)
+        self.tabs.updateGeometry()
+
+    def _run_tab(self):
+        w = QWidget(); lay = QVBoxLayout(w)
+        self.g_area = QGroupBox(); a = QVBoxLayout(self.g_area)
+        r = QHBoxLayout(); self.rb = {k: QRadioButton() for k in ("nahia", "qadaa", "layer")}
+        for k, b in self.rb.items():
+            r.addWidget(b)
+        self.rb["nahia"].setChecked(True); a.addLayout(r)
+        self.lbl_hint_area = QLabel(); self.lbl_hint_area.setStyleSheet("color:gray;"); a.addWidget(self.lbl_hint_area)
+        self.stack = QStackedWidget(); a.addWidget(self.stack)
+        self.picker = AreaPicker(); self.stack.addWidget(self.picker)
+        lw = QWidget(); ll = QVBoxLayout(lw); ll.setContentsMargins(0, 0, 0, 0)
+        self.cmb_layer = QgsMapLayerComboBox(); self.cmb_layer.setFilters(POLYGON_FILTER)
+        self.cmb_field = QgsFieldComboBox(); self.cmb_layer.layerChanged.connect(self.cmb_field.setLayer)
+        self.chk_sel = QCheckBox(); self.lbl_field = QLabel()
+        ll.addWidget(self.cmb_layer); ll.addWidget(self.lbl_field); ll.addWidget(self.cmb_field); ll.addWidget(self.chk_sel)
+        self.stack.addWidget(lw); lay.addWidget(self.g_area)
+        self.stack.currentChanged.connect(self._fit_stack); self._fit_stack()
+        self._custom_dates = False; self._applying = False      # True when the user typed dates by hand (then a refresh keeps them)
+        self.g_season = QGroupBox(); s = QVBoxLayout(self.g_season)
+        sr = QHBoxLayout(); sv = QVBoxLayout(); yv = QVBoxLayout()
+        self.lbl_season_type = QLabel(); self.cmb_season = QComboBox(); self.cmb_season.addItem("", "winter"); self.cmb_season.addItem("", "summer")
+        self.lbl_year = QLabel(); self.cmb_year = QComboBox()
+        sv.addWidget(self.lbl_season_type); sv.addWidget(self.cmb_season); yv.addWidget(self.lbl_year); yv.addWidget(self.cmb_year)
+        sr.addLayout(sv, 3); sr.addLayout(yv, 1); s.addLayout(sr)
+        d = QHBoxLayout(); self.lbl_from = QLabel(); self.lbl_to = QLabel()
+        self.de_start = QDateEdit(); self.de_end = QDateEdit()
+        for de in (self.de_start, self.de_end):
+            de.setCalendarPopup(True); de.setDisplayFormat("yyyy-MM-dd"); de.setDateRange(QDate(FIRST_YEAR, 1, 1), self._qtoday())      # no future, nothing before 2017
+        d.addWidget(self.lbl_from); d.addWidget(self.de_start); d.addWidget(self.lbl_to); d.addWidget(self.de_end); s.addLayout(d)
+        self.lbl_season_hint = QLabel(); self.lbl_season_hint.setStyleSheet("color:gray;"); self.lbl_season_hint.setWordWrap(True); s.addWidget(self.lbl_season_hint)
+        vr = QHBoxLayout()
+        self.btn_avail = QPushButton(); self.btn_avail.clicked.connect(self.check_availability)
+        self.btn_viewer = QToolButton(); self.btn_viewer.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup); self.btn_viewer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.mn_viewer = QMenu(self.btn_viewer); self.btn_viewer.setMenu(self.mn_viewer)
+        self.act_esri = self.mn_viewer.addAction(""); self.act_esri.triggered.connect(lambda: self._open_viewer(VIEWER_ESRI))
+        self.act_eo = self.mn_viewer.addAction(""); self.act_eo.triggered.connect(lambda: self._open_viewer(VIEWER_EO))
+        vr.addWidget(self.btn_avail, 1); vr.addWidget(self.btn_viewer, 1); s.addLayout(vr)
+        self.chk_jan = WrapCheck(); s.addWidget(self.chk_jan); lay.addWidget(self.g_season)
+        self._fill_years()
+        self.cmb_season.currentIndexChanged.connect(self._season_changed); self.cmb_year.currentIndexChanged.connect(self._apply_dates)
+        self.de_start.dateChanged.connect(self._dates_edited); self.de_end.dateChanged.connect(self._dates_edited)
+        self.g_farms = Fold(); fm = self.g_farms.body_lay
+        self.lbl_farms_hint = QLabel(); self.lbl_farms_hint.setStyleSheet("color:gray;"); self.lbl_farms_hint.setWordWrap(True); fm.addWidget(self.lbl_farms_hint)
+        self.lbl_farm_layer = QLabel(); fm.addWidget(self.lbl_farm_layer)
+        fr = QHBoxLayout(); self.cmb_farms = QgsMapLayerComboBox(); self.cmb_farms.setFilters(POLYGON_FILTER); self.cmb_farms.setAllowEmptyLayer(True)
+        self.cmb_farms.setCurrentIndex(0)
+        self.btn_farm_file = QPushButton(); self.btn_farm_file.clicked.connect(self.add_farm_file)
+        fr.addWidget(self.cmb_farms, 1); fr.addWidget(self.btn_farm_file); fm.addLayout(fr)
+        self.lbl_farm_field = QLabel(); self.cmb_farm_field = QgsFieldComboBox(); self.cmb_farm_field.setAllowEmptyFieldName(True)
+        self.cmb_farms.layerChanged.connect(self.cmb_farm_field.setLayer)
+        fm.addWidget(self.lbl_farm_field); fm.addWidget(self.cmb_farm_field)
+        lay.addWidget(self.g_farms)
+        self.g_opts = Fold(); op = self.g_opts.body_lay
+        self.chk_quick = WrapCheck(True); self.chk_tc = WrapCheck(True)
+        self.chk_extra = WrapCheck(); self.chk_offline = WrapCheck()
+        for c in (self.chk_quick, self.chk_tc, self.chk_extra, self.chk_offline):
+            op.addWidget(c); c.toggled.connect(self._opts_title)
+        lay.addWidget(self.g_opts)
+        self.g_fold = Fold(); f = self.g_fold.body_lay
+        self.lbl_hint_fold = QLabel(); self.lbl_hint_fold.setStyleSheet("color:gray;"); self.lbl_hint_fold.setWordWrap(True); f.addWidget(self.lbl_hint_fold)
+        self.lbl_cache = QLabel(); self.ed_cache = QLineEdit(); self.btn_cache = QPushButton(); self.btn_cache_def = QPushButton()
+        self.lbl_res = QLabel(); self.ed_res = QLineEdit(); self.btn_res = QPushButton(); self.btn_res_def = QPushButton()
+        for lbl, ed, btn, bd in ((self.lbl_cache, self.ed_cache, self.btn_cache, self.btn_cache_def), (self.lbl_res, self.ed_res, self.btn_res, self.btn_res_def)):
+            f.addWidget(lbl); rr = QHBoxLayout(); rr.addWidget(ed, 1); rr.addWidget(btn); rr.addWidget(bd); f.addLayout(rr)
+        self.btn_cache.clicked.connect(lambda: self._browse(self.ed_cache)); self.btn_res.clicked.connect(lambda: self._browse(self.ed_res))
+        self.btn_cache_def.clicked.connect(lambda: self.ed_cache.setText(paths.default_cache())); self.btn_res_def.clicked.connect(lambda: self.ed_res.setText(paths.default_results()))
+        lay.addWidget(self.g_fold)
+        self.g_log = Fold()
+        self.log = QPlainTextEdit(); self.log.setReadOnly(True); self.log.setMaximumBlockCount(2000); self.log.setLayoutDirection(Qt.LayoutDirection.LeftToRight); self.log.setMinimumHeight(140)
+        self.g_log.body_lay.addWidget(self.log); lay.addWidget(self.g_log)
+        lay.addStretch(1)
+        self._fill_names()
+        for b in self.rb.values():
+            b.toggled.connect(self._area_kind_changed)
+        return w
+
+    def _fit_stack(self, *_):
+        """The stacked pages are as tall as the tallest one; make the hidden page not count, so the area box has no dead space."""
+        for i in range(self.stack.count()):
+            wd = self.stack.widget(i)
+            wd.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred if i == self.stack.currentIndex() else QSizePolicy.Policy.Ignored)
+        self.stack.updateGeometry()
+
+    def _opts_title(self, *_):
+        parts = [t(k) for c, k in ((self.chk_quick, "s_quick"), (self.chk_tc, "s_tc"), (self.chk_extra, "s_extra"), (self.chk_offline, "s_offline")) if c.isChecked()]
+        self.g_opts.setTitle(t("grp_options") + (": " + ", ".join(parts) if parts else ""))
+
+    def _results_tab(self):
+        w = QWidget(); lay = QVBoxLayout(w)
+        self.lbl_pick = QLabel(); lay.addWidget(self.lbl_pick)
+        self.cmb_runs = QComboBox(); self.cmb_runs.currentIndexChanged.connect(self._show_summary); lay.addWidget(self.cmb_runs)
+        r = QHBoxLayout(); self.btn_load = QPushButton(); self.btn_open = QPushButton(); self.btn_refresh = QPushButton()
+        self.btn_load.clicked.connect(self.load_selected); self.btn_open.clicked.connect(self.open_folder); self.btn_refresh.clicked.connect(self.refresh_runs)
+        for x in (self.btn_load, self.btn_open, self.btn_refresh):
+            r.addWidget(x)
+        lay.addLayout(r)
+        self.btn_report = QPushButton(); self.btn_report.clicked.connect(self.open_report)
+        self.btn_print = QPushButton(); self.btn_print.clicked.connect(self.print_map)
+        r2 = QHBoxLayout(); r2.addWidget(self.btn_report); r2.addWidget(self.btn_print); lay.addLayout(r2)
+        self.txt = QTextBrowser(); self.txt.setOpenExternalLinks(True); self.txt.setMinimumHeight(220); lay.addWidget(self.txt, 1)
+        return w
+
+    def _help_tab(self):
+        w = QWidget(); lay = QVBoxLayout(w); self.txt_help = QTextBrowser(); self.txt_help.setMinimumHeight(220); lay.addWidget(self.txt_help); return w
+
+    # ------------------------------------------------------------ text and language
+    @staticmethod
+    def _tip(key):
+        """Tooltips always carry both languages (English first, then a simple Arabic description), whatever the panel language is."""
+        return TEXT[key]["en"] + "\n\n" + TEXT[key]["ar"]
+
+    def retranslate(self):
+        """Changes TEXT ONLY: no list is refilled, no selection, status, progress or running job is touched, and the layout does not flip."""
+        ar = lang() == "ar"
+        self.setWindowTitle(t("title"))
+        self.lbl_lang.setText(t("language"))
+        self.cmb_lang.blockSignals(True); self.cmb_lang.setCurrentIndex(LANGS.index(lang())); self.cmb_lang.blockSignals(False)
+        for i, k in enumerate(("tab_run", "tab_results", "tab_help")):
+            self.tabs.setTabText(i, t(k))
+        self.g_area.setTitle(t("grp_area")); self.g_season.setTitle(t("grp_season")); self.g_fold.setTitle(t("grp_folders")); self.g_log.setTitle(t("grp_details"))
+        self.rb["nahia"].setText(t("area_nahia")); self.rb["qadaa"].setText(t("area_qadaa")); self.rb["layer"].setText(t("area_layer"))
+        self.lbl_field.setText(t("area_layer_field")); self.chk_sel.setText(t("area_layer_sel"))
+        self.picker.retext(); self.lbl_year.setText(t("season_year"))
+        self.lbl_from.setText(t("season_start")); self.lbl_to.setText(t("season_end")); self._update_hint()
+        self.btn_avail.setText(t("btn_avail")); self.btn_avail.setToolTip(self._tip("tip_avail"))
+        self.btn_viewer.setText(t("btn_viewer")); self.btn_viewer.setToolTip(self._tip("tip_viewer")); self.act_esri.setText(t("viewer_esri")); self.act_eo.setText(t("viewer_eo"))
+        self.lbl_cache.setText(t("cache_folder")); self.lbl_res.setText(t("result_folder")); self.btn_cache.setText(t("browse")); self.btn_res.setText(t("browse"))
+        self.lbl_season_type.setText(t("season_type")); self.chk_quick.setText(t("opt_quick")); self.chk_tc.setText(t("opt_tc"))
+        self.chk_extra.setText(t("opt_extra")); self.chk_offline.setText(t("opt_offline")); self._opts_title()
+        self.cmb_season.blockSignals(True); self.cmb_season.setItemText(0, t("season_winter")); self.cmb_season.setItemText(1, t("season_summer")); self.cmb_season.blockSignals(False)
+        self.chk_jan.setText(t("use_jan_summer") if self.cmb_season.currentData() == "summer" else t("use_jan"))
+        self.g_farms.setTitle(t("grp_farms")); self.lbl_farms_hint.setText(t("farms_hint")); self.lbl_farm_layer.setText(t("farms_layer"))
+        self.lbl_farm_field.setText(t("farms_field")); self.btn_farm_file.setText(t("farms_add")); self.lbl_hint_area.setText(t("hint_area")); self.lbl_hint_fold.setText(t("hint_folders"))
+        self.btn_cache_def.setText(t("btn_default")); self.btn_res_def.setText(t("btn_default"))
+        for w, k in ((self.cmb_season, "tip_season"), (self.lbl_season_type, "tip_season"), (self.chk_quick, "tip_quick"), (self.chk_tc, "tip_tc"), (self.chk_extra, "tip_extra"),
+                     (self.chk_offline, "tip_offline"), (self.g_area, "tip_area"), (self.picker, "tip_list"), (self.cmb_year, "tip_year"), (self.lbl_year, "tip_year"), (self.de_start, "tip_dates"), (self.de_end, "tip_dates"),
+                     (self.chk_jan, "tip_jan"), (self.ed_cache, "tip_cache"), (self.lbl_cache, "tip_cache"), (self.ed_res, "tip_results"), (self.lbl_res, "tip_results"),
+                     (self.btn_cache_def, "tip_default"), (self.btn_res_def, "tip_default"), (self.btn_plan, "tip_plan"), (self.btn_run, "tip_run"), (self.btn_stop, "tip_stop"),
+                     (self.btn_env, "tip_env"), (self.g_farms, "tip_farms"), (self.cmb_farms, "tip_farms"), (self.cmb_lang, "tip_lang")):
+            w.setToolTip(self._tip(k))
+        self.btn_plan.setText(t("btn_plan")); self.btn_run.setText(t("btn_run")); self.btn_stop.setText(t("btn_stop"))
+        self.lbl_pick.setText(t("res_pick")); self.btn_load.setText(t("res_load")); self.btn_open.setText(t("res_open")); self.btn_refresh.setText(t("res_refresh")); self.btn_report.setText(t("res_report")); self.btn_report.setToolTip(self._tip("tip_report")); self.btn_print.setText(t("res_print")); self.btn_print.setToolTip(self._tip("tip_print"))
+        self.lbl_draft.setText(t("draft_banner")); self.txt_help.setHtml(f"<div dir='{'rtl' if ar else 'ltr'}'>{t('help_text')}</div>")
+        self._env_text(); self._show_summary()
+        if self._status_fn:                    # the status and the current-action lines are re-written in the new language
+            self.lbl_status.setText(self._status_fn())
+        if self._now_fn:
+            self.lbl_now.setText(self._now_fn())
+
+    def _status(self, fn):
+        """Shows a status text kept as a function, so a language switch can write it again in the other language."""
+        self._status_fn = fn
+        txt = fn() if fn else ""
+        self.lbl_status.setText(txt); self.lbl_status.setVisible(bool(txt))
+
+    def _now(self, fn):
+        self._now_fn = fn
+        txt = fn() if fn else ""
+        self.lbl_now.setText(txt); self.lbl_now.setVisible(bool(txt))
+
+    def _lang_changed(self):
+        set_lang(self.cmb_lang.currentData()); self.retranslate()
+
+    # ------------------------------------------------------------ settings
+    def _load_settings(self):
+        s = QgsSettings()
+        self.ed_cache.setText(s.value("cropmonitor/cache", paths.default_cache()))
+        self.ed_res.setText(s.value("cropmonitor/results", paths.default_results()))
+        self._apply_dates()          # the default is the latest season that has started; the year list goes back to 2017
+        self.chk_jan.setChecked(False)
+
+    def _save_settings(self):
+        s = QgsSettings()
+        s.setValue("cropmonitor/cache", self.ed_cache.text()); s.setValue("cropmonitor/results", self.ed_res.text())
+        s.setValue("cropmonitor/start", self.de_start.date().toString("yyyy-MM-dd")); s.setValue("cropmonitor/end", self.de_end.date().toString("yyyy-MM-dd"))
+
+    def _browse(self, edit):
+        d = QFileDialog.getExistingDirectory(self, "", edit.text() or os.path.expanduser("~"))
+        if d:
+            edit.setText(d)
+
+    def _today(self):
+        return dt.date.today()
+
+    def _qtoday(self):
+        d = self._today()
+        return QDate(d.year, d.month, d.day)
+
+    def refresh_today(self):
+        """Re-read today's date (QGIS may stay open for days or across New Year): date limits, the year list and the dates follow it. Years are never fixed, so 2027, 2028 and so on appear by themselves."""
+        for de in (self.de_start, self.de_end):
+            de.setDateRange(QDate(FIRST_YEAR, 1, 1), self._qtoday())
+        self._fill_years()
+        if not self._custom_dates:
+            self._apply_dates()
+        self._update_hint()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.refresh_today()
+
+    def _update_hint(self):
+        """The season hint, plus a note when the season is still running (images exist only up to today)."""
+        txt = t("season_hint")
+        summer = self.cmb_season.currentData() == "summer"
+        y = self.cmb_year.currentData()
+        if y:
+            full_end = QDate(y, 7, 31) if summer else QDate(y, 4, 30)
+            if full_end > self._qtoday():
+                txt += "\n" + t("season_partial", d=self._qtoday().toString("yyyy-MM-dd"))
+        self.lbl_season_hint.setText(txt)
+
+    def _fill_years(self):
+        """Years from the current one (or the previous one while this year's season has not started) back to 2017. Never the future."""
+        today = self._today(); summer = self.cmb_season.currentData() == "summer"
+        last = today.year if dt.date(today.year, 7 if summer else 4, 1) <= today else today.year - 1
+        cur = self.cmb_year.currentData(); on_latest = self.cmb_year.currentIndex() <= 0      # still on the newest year: keep following it
+        self.cmb_year.blockSignals(True); self.cmb_year.clear()
+        for y in range(last, FIRST_YEAR - 1, -1):
+            self.cmb_year.addItem(str(y), y)
+        self.cmb_year.setCurrentIndex(0 if on_latest or not cur else max(self.cmb_year.findData(cur), 0))
+        self.cmb_year.blockSignals(False)
+
+    def _apply_dates(self, *_):
+        summer = self.cmb_season.currentData() == "summer"
+        y = self.cmb_year.currentData()
+        a, b = ((7, 1), (7, 31)) if summer else ((4, 1), (4, 30))
+        end = min(QDate(y, *b), self._qtoday())
+        self._applying = True
+        try:
+            self.de_start.setDate(QDate(y, *a)); self.de_end.setDate(end)
+        finally:
+            self._applying = False
+        self._custom_dates = False
+        self._update_hint()
+
+    def _dates_edited(self, *_):
+        if not self._applying:
+            self._custom_dates = True
+
+    def _season_changed(self, *_):
+        summer = self.cmb_season.currentData() == "summer"
+        self._fill_years(); self._apply_dates()
+        self.chk_jan.setChecked(summer); self.chk_jan.setEnabled(not summer)
+        self.chk_jan.setText(t("use_jan_summer") if summer else t("use_jan"))
+
+    # ------------------------------------------------------------ area
+    def _kind(self):
+        return next(k for k, b in self.rb.items() if b.isChecked())
+
+    def _area_kind_changed(self, *_):
+        k = self._kind()
+        self.stack.setCurrentIndex(1 if k == "layer" else 0)
+        if k != "layer":
+            self._fill_names()
+
+    def _fill_names(self):
+        k = self._kind() if hasattr(self, "rb") else "nahia"
+        if k == "layer":
+            return
+        layer, field = paths.ADMIN_LAYERS[k]
+        vl = QgsVectorLayer(f"{paths.ADMIN_GPKG}|layername={layer}", "x", "ogr")
+        ar_field = field + "1"
+        items = []
+        if vl.isValid():
+            idx_ar = vl.fields().indexOf(ar_field)
+            for f in vl.getFeatures():
+                en = f[field]
+                ar = f[ar_field] if idx_ar >= 0 else None
+                items.append((str(en), f"{en}  |  {ar}" if ar and str(ar) != "NULL" else str(en)))
+        items.sort()
+        self.picker.set_items(items); self.picker.retext()
+
+    def add_farm_file(self):
+        fn, _ = QFileDialog.getOpenFileName(self, "", os.path.expanduser("~"), "Vector (*.gpkg *.shp *.geojson *.json *.kml);;All (*.*)")
+        if not fn:
+            return
+        vl = QgsVectorLayer(fn, os.path.splitext(os.path.basename(fn))[0], "ogr")
+        if not vl.isValid() or vl.geometryType() != 2:
+            QMessageBox.warning(self, t("title"), t("farms_bad")); return
+        QgsProject.instance().addMapLayer(vl)
+        self.cmb_farms.setLayer(vl)
+
+    # ------------------------------------------------------------ environment
+    def refresh_env(self):
+        """Looks at the installed components. Only called at start and after an install; a language switch uses _env_text()."""
+        if Qgis.QGIS_VERSION_INT < MIN_QGIS:
+            self._env_old = True; self.btn_env.setEnabled(False); self.env_ok = False
+        else:
+            self._env_old = False
+            self._env_v = env_manager.installed_version()
+            self.env_ok = bool(self._env_v)
+            self.btn_env.setEnabled(True)
+        self._env_text()
+
+    def _env_text(self):
+        if not hasattr(self, "env_ok"):
+            return
+        if self._env_old:
+            self.lbl_env.setText(t("env_old_qgis", v=Qgis.QGIS_VERSION)); return
+        self.lbl_env.setText(t("env_ok", v=self._env_v) if self._env_v else t("env_missing"))
+        self.lbl_env.setStyleSheet("color:gray;" if self._env_v else "color:#B91C1C;font-weight:bold;")
+        self.btn_env.setText(t("env_repair") if self._env_v else t("env_install"))
+
+    def install(self):
+        self.log.appendPlainText(t("env_installing"))
+        self.btn_env.setEnabled(False); self.bar.setRange(0, 0); self._status(lambda: t("env_installing"))
+        self.installer = env_manager.Installer(self)
+        self.installer.log.connect(self.log.appendPlainText)
+        self.installer.finished.connect(self._installed)
+        self.installer.start()
+
+    def _installed(self, ok):
+        self.bar.setRange(0, 100); self.bar.setValue(100 if ok else 0)
+        self._status(lambda: t("env_done") if ok else t("env_failed"))
+        self.refresh_env()
+
+    # ------------------------------------------------------------ run
+    def _spec(self):
+        k = self._kind()
+        self.refresh_today()
+        if self.de_end.date() <= self.de_start.date():
+            raise ValueError(t("bad_dates"))
+        summer = self.cmb_season.currentData() == "summer"
+        spec = {"season": "summer" if summer else "winter", "quick": self.chk_quick.isChecked(), "truecolor": self.chk_tc.isChecked(), "extra": self.chk_extra.isChecked(), "offline": self.chk_offline.isChecked(), "kind": k, "start": self.de_start.date().toString("yyyy-MM-dd"), "end": self.de_end.date().toString("yyyy-MM-dd"), "jan": summer or self.chk_jan.isChecked(),
+                "cache_dir": self.ed_cache.text().strip(), "results_dir": self.ed_res.text().strip()}
+        if k == "layer":
+            lyr = self.cmb_layer.currentLayer()
+            if lyr is None:
+                raise ValueError(t("no_layer"))
+            spec.update(layer=lyr, name_field=self.cmb_field.currentField(), selected_only=self.chk_sel.isChecked())
+        else:
+            names = self.picker.names()
+            if not names:
+                raise ValueError(t("need_area"))
+            spec["names"] = names
+        fl = self.cmb_farms.currentLayer()
+        if fl is not None:
+            spec.update(farm_layer=fl, farm_field=self.cmb_farm_field.currentField())
+        os.makedirs(spec["cache_dir"], exist_ok=True); os.makedirs(spec["results_dir"], exist_ok=True)
+        return spec
+
+    def _ready(self):
+        if not self.env_ok:
+            QMessageBox.information(self, t("title"), t("need_env")); return None
+        try:
+            spec = self._spec()
+            self._save_settings()
+            return build_config(spec)
+        except Exception as e:
+            QMessageBox.warning(self, t("title"), str(e)); return None
+
+    def _open_viewer(self, url):
+        from qgis.PyQt.QtCore import QUrl
+        from qgis.PyQt.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl(url))
+
+    def check_availability(self):
+        """Ask the online Sentinel-2 catalogue what exists for this area and these dates (no imagery is downloaded)."""
+        cfg = self._ready()
+        if not cfg:
+            return
+        self._status(lambda: t("avail_wait")); self._now(None)
+        self.job = Job(self); self.job.start(["availability", "--config", cfg], json_lines=False)
+        self.job.done.connect(lambda code, j=self.job: self._avail_done(code, j))
+
+    def _avail_done(self, code, job):
+        try:
+            r = json.loads(job.stdout)
+        except ValueError:
+            m = job.stderr_tail[-1] if job.stderr_tail else job.stdout[-200:]
+            self._status(lambda: t("avail_error", m=m)); return
+        self._status(lambda: self._avail_text(r))
+
+    def _avail_text(self, r):
+        L = []
+        for w in r["windows"]:
+            if not w["n_images"]:
+                L.append(t("avail_none", a=w["start"], b=w["end"])); continue
+            L.append(t("avail_text", a=w["start"], b=w["end"], d=w["n_days"], i=w["n_images"], c=w["n_clear_days"], last=w["last"], cl=w["min_cloud"]))
+            if w["requested_end"] > w["end"]:
+                L.append(t("avail_future", d=r["today"]))
+        L.append(t("avail_note"))
+        return "\n".join(L)
+
+    def check_plan(self):
+        cfg = self._ready()
+        if not cfg:
+            return
+        self.log.clear(); self._status(lambda: "..."); self._now(None)
+        self.job = Job(self); self.job.start(["plan", "--config", cfg, "--json"], json_lines=False)
+        self.job.done.connect(lambda code, j=self.job: self._plan_done(code, j))
+
+    def _plan_done(self, code, job):
+        try:
+            p = json.loads(job.stdout)
+        except ValueError:
+            m = job.stderr_tail[-1] if job.stderr_tail else job.stdout[-200:]
+            self._status(lambda: t("error", m=self._friendly(m))); return
+        self._status(lambda: self._plan_text(p))
+
+    @staticmethod
+    def _friendly(msg: str) -> str:
+        """The tool writes its errors in English; the ones a user can act on are shown in the panel language."""
+        for needle, key in (("Nothing for this area", "err_offline_empty"), ("not downloaded yet", "err_not_downloaded"), ("download incomplete", "err_download_incomplete")):
+            if needle in msg:
+                return t(key)
+        return msg
+
+    def _plan_text(self, p):
+        cached = sum(w["cached"] for w in p["windows"]); n = p["n_blocks"] * len(p["windows"])
+        if p.get("offline"):         # nothing is downloaded: report how much of the area is available
+            have, sk = p["n_blocks"], p.get("n_skipped", 0)
+            tot = have + sk
+            if not sk:
+                return t("plan_offline_all", n=tot, m=max(2, have))
+            return t("plan_offline", have=have, n=tot, skipped=sk) + "\n" + ", ".join(p["skipped"])
+        L = [t("plan_text", ha=f"{p['aoi_area_ha']:,.0f}", n=p["n_blocks"], cached=cached, missing=p["n_missing"])]
+        if p["n_missing"]:
+            e = p["estimate"]
+            gb = f" ({e['mb'][0] / 1000:.1f} - {e['mb'][1] / 1000:.1f} GB)" if e["mb"][1] >= 1000 else ""
+            L.append(t("plan_est", i1=e["images"][0], i2=e["images"][1], m1=f"{e['mb'][0]:,}", m2=f"{e['mb'][1]:,}", gb=gb, min=e["minutes"]))
+        else:
+            L.append(t("plan_nothing", m=max(2, p["n_blocks"])))
+        if p.get("n_truecolor_missing"):
+            L.append(t("plan_tc", n=p["n_truecolor_missing"]))
+        return "\n".join(L)
+
+    def run(self):
+        cfg = self._ready()
+        if not cfg:
+            return
+        self.cfg_path = cfg
+        self.log.clear(); self.n_total = 1; self.n_done = 0
+        self.bar.setRange(0, 0); self._status(lambda: t("running")); self._now(None); self._stopped = False
+        self.btn_run.setEnabled(False); self.btn_plan.setEnabled(False); self.btn_stop.setEnabled(True)
+        self.job = Job(self)
+        self.job.progress.connect(self._event); self.job.log.connect(self.log.appendPlainText); self.job.done.connect(self._finished)
+        self.job.start(["run", "--config", cfg, "--json-lines", "--lang", lang()])
+        self._last_error = None; self._finished_dir = None
+
+    def stop(self):
+        if self.job:
+            self._stopped = True; self.job.stop(); self._status(lambda: t("stopped")); self._now(None)
+
+    def _event(self, e):
+        ev = e.get("event")
+        if ev == "plan":
+            self.n_total = max(1, e["n_missing"]) + e.get("n_truecolor_missing", 0) + 10
+            self.bar.setRange(0, self.n_total)
+            self._status(lambda: self._plan_text(e))
+            self.log.appendPlainText(self._plan_text(e))
+        elif ev == "block_start":
+            self._now(lambda: t("now_block", n=e.get("n"), of=e.get("of")))
+        elif ev == "block_done":
+            self.n_done += 1; self.bar.setValue(self.n_done)
+            self.log.appendPlainText(f"[{e.get('n')}/{e.get('of')}] {e.get('block')} done")
+        elif ev == "truecolor_done":
+            self.n_done += 1; self.bar.setValue(min(self.n_done, self.n_total))
+            self._now(lambda: t("now_tc", n=e.get("n"), of=e.get("of")))
+            self.log.appendPlainText(f"[true colour {e.get('n')}/{e.get('of')}] {e.get('block')} {'ok' if e.get('ok') else 'not built'}")
+        elif ev == "log":
+            self.log.appendPlainText(str(e.get("message", "")))
+        elif ev == "block_failed":
+            self.log.appendPlainText(f"block {e.get('block')} failed: {e.get('error')}")
+        elif ev == "analysis":
+            msg = e.get("msg", "")
+            self.log.appendPlainText(f"[{e.get('stage')}] {msg}")
+            if msg == "start":
+                self._now(lambda: t("now_stage", stage=e.get("stage")))
+            if msg == "start" or msg.startswith("unchanged"):
+                self.n_done += 1; self.bar.setValue(min(self.n_done, self.n_total))
+        elif ev == "report":
+            self.log.appendPlainText("report: " + str(e.get("path", "")))
+        elif ev == "error":
+            self._last_error = e.get("message")
+        elif ev == "finished":
+            self._finished_dir = e.get("results")
+
+    def _finished(self, code):
+        self.btn_run.setEnabled(True); self.btn_plan.setEnabled(True); self.btn_stop.setEnabled(False)
+        if code == 0 and self._finished_dir:
+            self.bar.setRange(0, 1); self.bar.setValue(1)
+            self._status(lambda: t("finished")); self._now(None)
+            self.refresh_runs(select=os.path.basename(self._finished_dir))
+            self.load_selected(); self.tabs.setCurrentIndex(1)
+        else:
+            self.bar.setRange(0, 1); self.bar.setValue(0)
+            self._now(None)
+            if self._last_error:
+                err = self._last_error
+                self._status(lambda: t("error", m=self._friendly(err)))
+            elif not self._stopped:
+                err = self.job.stderr_tail[-1] if self.job.stderr_tail else str(code)
+                self._status(lambda: t("error", m=err))
+
+    # ------------------------------------------------------------ results
+    def refresh_runs(self, select=None):
+        if not hasattr(self, "cmb_runs"):
+            return
+        cur = select or self.cmb_runs.currentData()
+        self.cmb_runs.blockSignals(True); self.cmb_runs.clear()
+        for name, path in results.list_runs(self.ed_res.text().strip()):
+            self.cmb_runs.addItem(name, path)
+        i = self.cmb_runs.findData(next((p for n, p in results.list_runs(self.ed_res.text().strip()) if n == cur), cur))
+        if i >= 0:
+            self.cmb_runs.setCurrentIndex(i)
+        self.cmb_runs.blockSignals(False)
+        self._show_summary()
+
+    def _show_summary(self, *_):
+        p = self.cmb_runs.currentData()
+        self.txt.setHtml(results.summary_html(p) if p else f"<p>{t('res_none')}</p>")
+
+    def load_selected(self):
+        p = self.cmb_runs.currentData()
+        if p:
+            results.load_run(p, self.iface)
+
+    def print_map(self):
+        """A4 PDF map of the selected run: the area, crop classes, legend, scale, north arrow and the figures."""
+        p = self.cmb_runs.currentData()
+        if not p:
+            return
+        from . import printmap
+        default = os.path.join(p, "map_" + os.path.basename(p) + ".pdf")
+        f, _ = QFileDialog.getSaveFileName(self, t("res_print"), default, "PDF (*.pdf)")
+        if not f:
+            return
+        try:
+            why = printmap.print_map(p, f)
+        except Exception as e:
+            why = str(e)
+        if why is None:
+            self._status(lambda: t("print_saved", p=f)); QDesktopServices.openUrl(QUrl.fromLocalFile(f))
+        else:
+            QMessageBox.warning(self, t("title"), t("print_no_crops") if why == "no_crops" else t("print_failed", m=why))
+
+    def open_report(self):
+        """The HTML report of the selected run (made at the end of every run from 0.2.6). Older runs have none."""
+        p = self.cmb_runs.currentData()
+        f = os.path.join(p, "report.html") if p else ""
+        if os.path.exists(f):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(f))
+        else:
+            QMessageBox.information(self, t("title"), t("res_no_report"))
+
+    def open_folder(self):
+        p = self.cmb_runs.currentData() or self.ed_res.text().strip()
+        if p and os.path.isdir(p):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(p))

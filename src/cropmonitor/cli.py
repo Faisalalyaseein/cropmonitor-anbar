@@ -1,0 +1,159 @@
+"""Command line: cropmonitor units | plan | cache-index | download | analyse. (report, run, plugin come in later slices.)"""
+import argparse
+import json
+import os
+import sys
+
+from . import __version__
+from . import aoi as aoi_mod
+from . import config as config_mod
+from .cache import Manifest, index_legacy_run
+from .plan import format_plan, make_plan, plan_dict
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="cropmonitor", description="Winter-crop mapping from Sentinel-2 for Anbar")
+    ap.add_argument("--version", action="version", version=__version__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    u = sub.add_parser("units", help="list the units (nahias etc.) of the boundary layer"); u.add_argument("--config", required=True)
+    p = sub.add_parser("plan", help="what is needed, what is cached, what is missing (no download)")
+    p.add_argument("--config", required=True); p.add_argument("--json", action="store_true")
+    v = sub.add_parser("availability", help="ask the Sentinel-2 catalogue what exists for this area and these dates (no imagery is downloaded)")
+    v.add_argument("--config", required=True)
+    c = sub.add_parser("cache-index", help="register results of the earlier scripts in the cache index (nothing is copied)")
+    c.add_argument("--config", required=True); c.add_argument("--legacy-run", required=True)
+    d = sub.add_parser("download", help="download what is missing (resumable); asks before starting unless --yes")
+    d.add_argument("--config", required=True); d.add_argument("--yes", action="store_true")
+    n = sub.add_parser("analyse", help="winter-crop map from the downloaded images; repeats only the stages whose inputs or thresholds changed")
+    n.add_argument("--config", required=True)
+    n.add_argument("--force", default="", help="comma list of stages to repeat even if unchanged")
+    n.add_argument("--until", default=None, help="stop after this stage")
+    rp = sub.add_parser("report", help="write report.html for a finished run (areas, flags, map, accuracy plan); needs the analysis done")
+    rp.add_argument("--config", required=True); rp.add_argument("--lang", default="ar", choices=["ar", "en"])
+    r = sub.add_parser("run", help="plan, download what is missing, then analyse (what the QGIS plugin calls)")
+    r.add_argument("--config", required=True)
+    r.add_argument("--json-lines", action="store_true", help="one JSON event per line, for programs")
+    r.add_argument("--lang", default="ar", choices=["ar", "en"], help="language the report opens in (it carries both)")
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd == "units":
+            cfg = config_mod.load(a.config, {"aoi": {"bbox": [0, 0, 1, 1]}, "windows": [{"id": "x", "start": "2000-01-01", "end": "2000-01-02"}]})
+            print("\n".join(aoi_mod.list_units(cfg)))
+        elif a.cmd == "plan":
+            cfg = config_mod.load(a.config)
+            pl = make_plan(cfg)
+            print(json.dumps(plan_dict(pl), indent=1) if a.json else format_plan(pl))
+        elif a.cmd == "availability":
+            from .plan import availability
+            print(json.dumps(availability(config_mod.load(a.config)), indent=1))
+        elif a.cmd == "cache-index":
+            cfg = config_mod.load(a.config)
+            m = Manifest(cfg.path(cfg["cache_dir"]))
+            n = index_legacy_run(m, cfg.path(a.legacy_run), cfg["block_m"]); m.save()
+            print(f"Indexed {n} composite files into {m.path}")
+        elif a.cmd == "download":
+            return _download(a)
+        elif a.cmd == "analyse":
+            return _analyse(a)
+        elif a.cmd == "report":
+            print(_report(config_mod.load(a.config), a.lang))
+        elif a.cmd == "run":
+            return _run(a)
+    except (ValueError, FileNotFoundError, KeyError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def _show(e: dict):
+    ev = e["event"]
+    if ev == "block_start":
+        print(f"[{e['n']}/{e['of']}] block {e['block']} window {e['window']} ...", flush=True)
+    elif ev == "block_dates":
+        print(f"    {e['n_items']} scenes found, {e['n_dates']} dates kept", flush=True)
+    elif ev == "date_skipped":
+        print(f"    {e['date']}: only {e['valid_pct']}% valid, skipped", flush=True)
+    elif ev == "scene_failed":
+        print(f"    scene {e['item']} failed: {e['error']}", flush=True)
+    elif ev == "block_failed":
+        print(f"    block {e['block']} failed: {e['error']} (will be retried next time)", flush=True)
+    elif ev == "analysis":
+        print(f"[{e['stage']}] {e['msg']}", flush=True)
+    elif ev == "block_done":
+        r = e["result"]
+        print("    done: " + (f"{r['n_dates']} dates, {r['n_scenes']} scenes ({r['n_scenes_reused']} reused), {r['bytes'] / 1e6:.1f} MB" if r else "no usable data"), flush=True)
+
+
+def _run(a) -> int:
+    """plan -> download (only what is missing) -> analyse. With --json-lines every event is one JSON line so a program can show progress."""
+    from .analysis import run_analysis
+    from .download import Downloader
+    out = (lambda e: print(json.dumps(e, default=str), flush=True)) if a.json_lines else _show
+    try:
+        cfg = config_mod.load(a.config)
+        pl = make_plan(cfg)
+        out({"event": "plan", **plan_dict(pl)})
+        if pl.n_missing:
+            st = Downloader(cfg, progress=out).run(pl, os.path.join(cfg.path(cfg["work_dir"]), cfg["name"], "state.json"))
+            if st["status"] != "complete":
+                out({"event": "error", "message": "download incomplete: " + ", ".join(st["not_done"]) + ". Run again to continue (nothing already downloaded is repeated)."})
+                return 1
+        if pl.n_truecolor_missing:           # the true-colour image is a nice-to-have: a failure here never stops the analysis
+            try:
+                Downloader(cfg, progress=out).truecolor_pass(pl)
+            except Exception as e:
+                out({"event": "log", "message": "true colour not finished: " + str(e)[:150]})
+        sm = run_analysis(cfg, progress=out)
+        try:           # the report is a nice-to-have: a failure here never turns a finished analysis into an error
+            out({"event": "report", "path": _report(cfg, getattr(a, "lang", "ar"))})
+        except Exception as e:
+            out({"event": "log", "message": "report not written: " + str(e)[:200]})
+        out({"event": "finished", "results": os.path.join(cfg.path(cfg["work_dir"]), cfg["name"]), "stages_run": sm["stages_run"]})
+        return 0
+    except Exception as e:           # the plugin shows this text; the log keeps the full traceback on stderr
+        import traceback
+        traceback.print_exc()
+        out({"event": "error", "message": f"{type(e).__name__}: {e}"})
+        return 1
+
+
+def _report(cfg, lang="ar") -> str:
+    from .analysis.ctx import Ctx
+    from .report import page
+    ctx = Ctx.make(cfg, make_plan(cfg))
+    if not os.path.exists(ctx.path("winter_classes.tif")):
+        raise ValueError("no finished analysis for this run yet (winter_classes.tif is missing): run the analysis first")
+    return page.write(ctx, lang)
+
+
+def _analyse(a) -> int:
+    from .analysis import run_analysis
+    cfg = config_mod.load(a.config)
+    force = [x for x in a.force.split(",") if x]
+    sm = run_analysis(cfg, progress=_show, force=force, only_until=a.until)
+    print(f"Stages run: {', '.join(sm['stages_run']) or 'none'}; unchanged: {', '.join(sm['stages_skipped']) or 'none'}.")
+    if not a.until:
+        print(f"Results in {os.path.join(cfg.path(cfg['work_dir']), cfg['name'])} (areas.csv, pivots.csv, winter_classes.tif, analysis.gpkg layer winter_crops).")
+    return 0
+
+
+def _download(a) -> int:
+    from .download import Downloader
+    cfg = config_mod.load(a.config)
+    pl = make_plan(cfg)
+    print(format_plan(pl))
+    if pl.n_missing == 0:
+        return 0
+    if not a.yes and input("Start the download? [y/N] ").strip().lower() not in ("y", "yes"):
+        print("Stopped. Nothing was downloaded.")
+        return 0
+    st = Downloader(cfg, progress=_show).run(pl, os.path.join(cfg.path(cfg["work_dir"]), cfg["name"], "state.json"))
+    print(f"Download {st['status']}: {st['done']} of {st['total']} block-windows, {st['bytes_written'] / 1e6:.0f} MB written.")
+    if st["status"] != "complete":
+        print("Not finished: " + ", ".join(st["not_done"]) + ". Run the same command again to continue.")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

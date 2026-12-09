@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cropmonitor"
+version = "0.2.6"
+description = "Winter-crop mapping from Sentinel-2 for Anbar (runs on the user's computer)"
+requires-python = ">=3.10"
+dependencies = ["numpy", "pandas", "geopandas", "shapely", "rasterio", "pyproj", "scipy", "scikit-image", "pysheds", "planetary-computer", "pystac-client"]
+
+[project.scripts]
+cropmonitor = "cropmonitor.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
