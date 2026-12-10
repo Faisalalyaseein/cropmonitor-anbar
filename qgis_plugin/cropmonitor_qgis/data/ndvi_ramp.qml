@@ -120,7 +120,7 @@
     <provider>
       <resampling enabled="false" maxOversampling="2" zoomedInResamplingMethod="nearestNeighbour" zoomedOutResamplingMethod="nearestNeighbour"/>
     </provider>
-    <rasterrenderer type="singlebandpseudocolor" opacity="1" nodataColor="" alphaBand="-1" classificationMax="0.95" classificationMin="-0.2" band="1">
+    <rasterrenderer type="singlebandpseudocolor" opacity="1" nodataColor="" alphaBand="-1" classificationMax="1" classificationMin="-0.2" band="1">
       <minMaxOrigin>
         <limits>None</limits>
         <extent>WholeRaster</extent>
@@ -130,7 +130,7 @@
         <stdDevFactor>2</stdDevFactor>
       </minMaxOrigin>
       <rastershader>
-        <colorrampshader maximumValue="0.94999999999999996" classificationMode="1" colorRampType="INTERPOLATED" clip="1" minimumValue="-0.20000000000000001" labelPrecision="6">
+        <colorrampshader maximumValue="1" classificationMode="1" colorRampType="INTERPOLATED" clip="0" minimumValue="-0.20000000000000001" labelPrecision="6">
           <item label="&lt; 0  water / shadow" alpha="255" value="-0.2" color="#5b4b38"/>
           <item label="0.0  bare soil" alpha="255" value="0" color="#b9a47a"/>
           <item label="0.1  almost bare" alpha="255" value="0.1" color="#e8dfc0"/>
@@ -141,6 +141,7 @@
           <item label="0.65  healthy" alpha="255" value="0.65" color="#229a3d"/>
           <item label="0.8  dense" alpha="255" value="0.8" color="#0c6b2e"/>
           <item label="0.95" alpha="255" value="0.95" color="#03421d"/>
+          <item label="1.0 and above" alpha="255" value="1" color="#03421d"/>
           <rampLegendSettings minimumLabel="" suffix="" direction="0" maximumLabel="" orientation="2" prefix="" useContinuousLegend="1">
             <numericFormat id="basic">
               <Option type="Map">
