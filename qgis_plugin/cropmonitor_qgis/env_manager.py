@@ -45,7 +45,7 @@ def _qgis_proxy_env(env: QProcessEnvironment):
         pass
 
 
-def clean_env(pip_in_venv: bool = False) -> QProcessEnvironment:
+def clean_env(pip_in_venv: bool = False, for_install: bool = False) -> QProcessEnvironment:
     """The environment of QGIS points at QGIS's own Python and PROJ data. A child Python must not inherit that."""
     env = QProcessEnvironment.systemEnvironment()
     for k in DROP:
@@ -54,6 +54,8 @@ def clean_env(pip_in_venv: bool = False) -> QProcessEnvironment:
     if qb:
         env.insert("PATH", qb + os.pathsep + env.value("PATH", ""))
     env.insert("PYTHONNOUSERSITE", "1")
+    if paths.libs_mode() and not for_install:
+        env.insert("PYTHONPATH", paths.libs_dir())
     env.insert("PYTHONIOENCODING", "utf-8")
     env.insert("PIP_DISABLE_PIP_VERSION_CHECK", "1")
     env.insert("PIP_NO_INPUT", "1")
@@ -114,6 +116,8 @@ def installed_version(timeout_ms: int = 60000):
 
 def env_healthy() -> bool:
     """True only if the folder is a real virtual environment of its own (not QGIS's Python) and pip runs inside it."""
+    if paths.libs_mode():
+        return False
     py = paths.env_python()
     if not os.path.exists(py):
         return False
@@ -207,6 +211,8 @@ class Installer(QObject):
         self.steps = []
         self.text = []
         self.base_pip = False
+        self.libs = False             # last resort: pip --target into the libs folder
+        self.libs_tried = False
         self.log_path = paths.install_log()
 
     # -- helpers
@@ -266,11 +272,31 @@ class Installer(QObject):
             self._say("The existing environment is broken: it is removed and made again.")
             self._remove_env()
         self.steps = []
+        if paths.libs_mode():                         # this computer could not make the environment before: do not try again
+            self._say("This computer runs the tool from the libs folder (no virtual environment). Updating it there.")
+            self.libs = self.libs_tried = True
+            self.steps = self._libs_steps()
+            return self._next()
         if not healthy:
             self.steps.append({"exe": qpy, "args": ["-m", "venv", env], "on_fail": "no_pip_venv"})
             self.steps.append({"exe": "pip_upgrade"})
         self.steps.append({"exe": "pip_install", "constrained": True})
         self.steps.append({"exe": "pip_force"})
+        self._next()
+
+    def _libs_steps(self):
+        return [{"exe": "libs_install", "constrained": True}, {"exe": "libs_force"}]
+
+    def _libs_args(self, extra):
+        return ["-m", "pip", "install", "--disable-pip-version-check", "--no-warn-script-location", "--target", paths.libs_dir()] + extra
+
+    def _fallback_libs(self):
+        """Last resort: no virtual environment. The libraries go into one folder (pip --target) and the tool runs with the Python of QGIS."""
+        self._say("The virtual environment could not be made on this computer. Last try: installing the libraries into " + paths.libs_dir() + " with the Python of QGIS.")
+        self._remove_env()
+        self.libs = self.libs_tried = True
+        self.base_pip = False
+        self.steps = self._libs_steps()
         self._next()
 
     def _remove_env(self):
@@ -282,6 +308,7 @@ class Installer(QObject):
     def _next(self):
         if not self.steps:
             self._say("Done.")
+            paths.set_libs_mode(self.libs)
             self.finished.emit(True)
             return
         self.cur = self.steps.pop(0)
@@ -297,6 +324,17 @@ class Installer(QObject):
             c = self.cur.get("constrained")
             exe, args = self._pip_cmd(self._install_args(c))
             self.cur = {"exe": exe, "args": args, "retry_free": bool(c and constraints_file())}
+        elif exe == "libs_install":
+            c = self.cur.get("constrained")
+            a = ["--find-links", paths.WHEELS_DIR, "--upgrade", "--retries", "5", "--timeout", "60"]
+            cons = constraints_file()
+            if c and cons:
+                a += ["--constraint", cons]
+            exe, args = paths.qgis_python(), self._libs_args(a + [os.path.join(paths.WHEELS_DIR, self.wheel)])
+            self.cur = {"exe": exe, "args": args, "retry_free": bool(c and cons)}
+        elif exe == "libs_force":
+            exe, args = paths.qgis_python(), self._libs_args(["--upgrade", "--no-deps", os.path.join(paths.WHEELS_DIR, self.wheel)])
+            self.cur = {"exe": exe, "args": args}
         elif exe == "pip_force":
             exe, args = self._pip_cmd(["install", "--force-reinstall", "--no-deps", os.path.join(paths.WHEELS_DIR, self.wheel)])
             self.cur = {"exe": exe, "args": args}
@@ -304,7 +342,7 @@ class Installer(QObject):
             args = self.cur["args"]
         self._say("> " + " ".join([os.path.basename(exe)] + args))
         self.proc = QProcess(self)
-        self.proc.setProcessEnvironment(clean_env(pip_in_venv=("pip" in args and not self.base_pip)))
+        self.proc.setProcessEnvironment(clean_env(pip_in_venv=("pip" in args and not self.base_pip and not self.libs), for_install=True))
         hide_console(self.proc)
         self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.proc.readyReadStandardOutput.connect(lambda: self._say(bytes(self.proc.readAllStandardOutput()).decode("utf-8", "replace").rstrip()))
@@ -327,6 +365,9 @@ class Installer(QObject):
             return self._next()
         if step.get("retry_free"):                  # the tested versions did not fit this computer: let pip choose
             self._say("The tested package versions did not fit this computer. Trying again with the latest versions.")
-            self.steps.insert(0, {"exe": "pip_install", "constrained": False})
+            self.steps.insert(0, {"exe": "libs_install" if self.libs else "pip_install", "constrained": False})
             return self._next()
+        key = explain("\n".join(self.text[-80:]))
+        if not self.libs_tried and key not in ("env_hint_net", "env_hint_disk"):    # a network or disk problem is not solved by another folder
+            return self._fallback_libs()
         self._fail()

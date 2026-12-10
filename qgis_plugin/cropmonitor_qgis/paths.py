@@ -40,7 +40,38 @@ def env_dir() -> str:
     return base
 
 
+def _tag() -> str:
+    return f"py{sys.version_info.major}{sys.version_info.minor}"
+
+
+def libs_dir() -> str:
+    """Last-resort install target: the libraries go into one folder next to the QGIS Python (pip --target), no virtual environment."""
+    return os.path.join(app_dir(), "libs_" + _tag())
+
+
+def _libs_marker() -> str:
+    return os.path.join(app_dir(), "libs_mode_" + _tag() + ".txt")
+
+
+def libs_mode() -> bool:
+    """True when the private virtual environment could not be made on this computer and the tool runs from the libs folder instead."""
+    return os.path.exists(_libs_marker()) and os.path.isdir(libs_dir())
+
+
+def set_libs_mode(on: bool):
+    try:
+        if on:
+            with open(_libs_marker(), "w", encoding="utf-8") as f:
+                f.write("The tool runs from " + libs_dir() + " with the Python of QGIS (the virtual environment could not be made).\n")
+        elif os.path.exists(_libs_marker()):
+            os.remove(_libs_marker())
+    except OSError:
+        pass
+
+
 def env_python() -> str:
+    if libs_mode():
+        return qgis_python()
     return os.path.join(env_dir(), "Scripts" if os.name == "nt" else "bin", "python.exe" if os.name == "nt" else "python")
 
 
