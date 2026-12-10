@@ -7,4 +7,4 @@ if not os.environ.get("CROPMONITOR_KEEP_PROJ"):
     for _k in ("PROJ_LIB", "PROJ_DATA", "GDAL_DATA"):
         os.environ.pop(_k, None)
 
-__version__ = "0.3.2"
+__version__ = "0.3.3"

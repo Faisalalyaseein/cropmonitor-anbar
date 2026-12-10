@@ -790,14 +790,20 @@ class Panel(QDockWidget):
             QMessageBox.information(self, t("title"), t("merge_done_msg", m=line))
 
     def print_farms(self):
-        """A4 PDF of the farms that are in the current QGIS map view (at most 10): NDVI map, farm numbers, table."""
+        """A4 PDF of the farms: the ones selected in the attribute table of the run's farms layer, or else the ones in the current QGIS map view
+        (at most 10 farms, and the map is never farther out than 1:14,555): NDVI map, farm numbers, table."""
         p = self.cmb_runs.currentData()
         if not p:
             return
         from . import printmap
         cv = self.iface.mapCanvas()
         try:
-            rows = printmap.farms_in_view(p, cv.extent(), cv.mapSettings().destinationCrs())
+            rows = printmap.farms_selected(p)
+            from_sel = rows is not None
+            if not from_sel:
+                if cv.scale() > printmap.MAX_SCALE:                       # zoomed out too far: ask to zoom in before anything else
+                    QMessageBox.information(self, t("title"), t("farmmap_far", s=int(round(cv.scale(), -1)), m=printmap.MAX_SCALE)); return
+                rows = printmap.farms_in_view(p, cv.extent(), cv.mapSettings().destinationCrs())
         except Exception as e:
             QMessageBox.warning(self, t("title"), t("print_failed", m=str(e))); return
         if rows is None:
@@ -805,7 +811,7 @@ class Panel(QDockWidget):
         if not rows:
             QMessageBox.information(self, t("title"), t("farmmap_none")); return
         if len(rows) > printmap.MAX_FARMS:
-            QMessageBox.information(self, t("title"), t("farmmap_many", n=len(rows), m=printmap.MAX_FARMS)); return
+            QMessageBox.information(self, t("title"), t("farmmap_many_sel" if from_sel else "farmmap_many", n=len(rows), m=printmap.MAX_FARMS)); return
         default = os.path.join(p, "farms_map_" + os.path.basename(p) + ".pdf")
         f, _ = QFileDialog.getSaveFileName(self, t("res_farmmap"), default, "PDF (*.pdf)")
         if not f:
@@ -816,6 +822,8 @@ class Panel(QDockWidget):
             why = str(e)
         if why is None:
             self._status(lambda: t("print_saved", p=f)); QDesktopServices.openUrl(QUrl.fromLocalFile(f))
+        elif str(why).startswith("too_far:"):
+            QMessageBox.information(self, t("title"), t("farmmap_far_sel", s=str(why).split(":")[1], m=printmap.MAX_SCALE))
         else:
             QMessageBox.warning(self, t("title"), t("print_no_crops") if why == "no_crops" else t("print_failed", m=why))
 

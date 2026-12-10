@@ -227,6 +227,7 @@ def print_map(run_dir, out_pdf, size=(210, 297)):
 
 # ------------------------------------------------------------------ farms map: the farms in the current QGIS view, with the NDVI, one A4 page
 MAX_FARMS = 10
+MAX_SCALE = 14555          # the printed farms map is never farther out than 1:14,555 (the scale denominator never above this)
 
 
 def farms_in_view(run_dir, extent, extent_crs):
@@ -244,6 +245,21 @@ def farms_in_view(run_dir, extent, extent_crs):
             rows.append({k: f[k] for k in fl.fields().names() if k != "geometry"})
     rows.sort(key=lambda r: -(r.get("cultivated_ha") or 0))
     return rows
+
+
+def farms_selected(run_dir):
+    """The farms the user selected in the attribute table of this run's `farms` layer (the layer on the QGIS map): a list of dicts like farms_in_view.
+    Returns None when the layer is not on the map or nothing is selected."""
+    gp = os.path.normcase(os.path.abspath(os.path.join(run_dir, "analysis.gpkg")))
+    for lyr in QgsProject.instance().mapLayers().values():
+        if not isinstance(lyr, QgsVectorLayer) or "layername=farms" not in lyr.source():
+            continue
+        if os.path.normcase(os.path.abspath(lyr.source().split("|")[0])) != gp or lyr.selectedFeatureCount() == 0 or lyr.fields().indexOf("planted") < 0:
+            continue
+        rows = [{k: f[k] for k in lyr.fields().names() if k != "geometry"} for f in lyr.selectedFeatures()]
+        rows.sort(key=lambda r: -(r.get("cultivated_ha") or 0))
+        return rows
+    return None
 
 
 def _val(v):
@@ -280,7 +296,7 @@ def print_farms(run_dir, out_pdf, rows, size=(210, 297)):
         lay.pageCollection().page(0).setPageSize(QgsLayoutSize(W, H, MM))
         crs = QgsCoordinateReferenceSystem("EPSG:32638")
         ext = QgsCoordinateTransform(fl.crs(), crs, prj).transformBoundingBox(fl.extent())
-        ext.scale(1.15)
+        ext.scale(1.3)                    # a little room around the farms
         win = S.get("window", {})
         _label(lay, _both("farmmap_title", sep="\n"), 10, 6, W - 20, 14, 13, True, Qt.AlignmentFlag.AlignHCenter)
         _label(lay, f"{S.get('aoi', '')}   |   {win.get('start', '')}  →  {win.get('end', '')}", 10, 22, W - 20, 7, 10, False, Qt.AlignmentFlag.AlignHCenter)
@@ -289,6 +305,8 @@ def print_farms(run_dir, out_pdf, rows, size=(210, 297)):
         mp.attemptMove(QgsLayoutPoint(10, 30, MM)); mp.attemptResize(QgsLayoutSize(W - 20, mh, MM))
         mp.setCrs(crs); mp.setLayers(lyrs); mp.setKeepLayerSet(True)
         mp.zoomToExtent(ext)
+        if mp.scale() > MAX_SCALE:
+            return f"too_far:{int(round(mp.scale(), -1))}"
         mp.setFrameEnabled(True)
         lay.addLayoutItem(mp)
         na = QgsLayoutItemPicture(lay)
@@ -303,6 +321,8 @@ def print_farms(run_dir, out_pdf, rows, size=(210, 297)):
         sb.setTextFormat(_fmt(8))
         sb.attemptMove(QgsLayoutPoint(14, 30 + mh - 11, MM))
         lay.addLayoutItem(sb)
+        sc = _label(lay, f"1:{int(round(mp.scale(), -1)):,}", 12, 32, 22, 6, 8, True, Qt.AlignmentFlag.AlignLeft)
+        sc.setBackgroundEnabled(True); sc.setBackgroundColor(QColor(255, 255, 255, 215)); sc.setMarginX(1.5)
         lg = QgsLayoutItemLegend(lay)
         lg.setLinkedMap(mp); lg.setAutoUpdateModel(False)
         root = lg.model().rootGroup(); root.clear()
