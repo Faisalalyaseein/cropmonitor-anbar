@@ -123,7 +123,8 @@ def test_report_section_for_extra_indices(monkeypatch):
     monkeypatch.setattr(page.extras_mod, "summary", lambda ctx: sm)
     h = page._extras_html(None)
     assert "NDWI" in h and "NDMI" in h and "5,000" in h
-    assert "repeat each other; keep one" in h and "NDVI and NDWI" in h       # r = -0.99 is flagged ...
+    h = h.replace("\u2066", "").replace("\u2069", "")                          # the invisible isolates that keep names and signs in one piece
+    assert "repeat each other; keep one" in h and "NDVI and NDWI: r = -0.99" in h     # r = -0.99 is flagged ...
     assert "NDVI and NDMI" not in h                                           # ... r = 0.6 is not
     assert "مؤشرات" in h                                                       # both languages are in the page
     monkeypatch.setattr(page.extras_mod, "summary", lambda ctx: {})

@@ -25,6 +25,7 @@ from .zonal import zonal
 
 COLORS = {"pivot": "#1B7F3B", "pivot_probable": "#5DB85C", "field_other": "#B7DD6B", "algae_on_water": "#4F9BD9", "urban_green": "#9AA0A6"}
 MAX_FARM_ROWS = 100
+MAX_PAIRS = 8          # sentences about repeating indices in the report
 
 T = {
     "title": ("Winter crop monitoring report", "تقرير مراقبة المحاصيل الشتوية"),
@@ -76,10 +77,11 @@ T = {
     "xo_title": ("Do these indices say the same thing?", "هل هذي المؤشرات تقول نفس الشي؟"),
     "xo_intro": ("Pearson correlation between the pixel values of two indices over the cultivated land of this run ({n:,} pixels sampled). Close to +1 or -1 = the two repeat each other, so one of them is enough. Near 0 = they add different information.",
                  "ارتباط Pearson بين قيم البكسلات لمؤشرين على الأرض المزروعة بهذا التشغيل (عينة {n:,} بكسل). قريب من +1 أو -1 = المؤشران يكرران بعض، فيكفي واحد منهم. قريب من 0 = كل واحد يضيف معلومة مختلفة."),
-    "xo_same": ("{a} and {b}: r = {r:.2f}. They repeat each other; keep one.", "{a} و{b}: r = {r:.2f}. يكرران بعض؛ احتفظ بواحد."),
-    "xo_close": ("{a} and {b}: r = {r:.2f}. Close; the second adds little.", "{a} و{b}: r = {r:.2f}. قريبان؛ الثاني يضيف قليل."),
-    "xo_diff": ("{a} and {b}: r = {r:.2f}. They carry different information.", "{a} و{b}: r = {r:.2f}. يحملان معلومات مختلفة."),
+    "xo_same": ("{a} and {b}: r = {r}. They repeat each other; keep one.", "{a} و{b}: r = {r}. يكرران بعض؛ احتفظ بواحد."),
+    "xo_close": ("{a} and {b}: r = {r}. Close; the second adds little.", "{a} و{b}: r = {r}. قريبان؛ الثاني يضيف قليل."),
+    "xo_diff": ("{a} and {b}: r = {r}. They carry different information.", "{a} و{b}: r = {r}. يحملان معلومات مختلفة."),
     "xo_none": ("No two of the chosen indices repeat each other strongly in this run.", "ماكو مؤشران من المختارة يكرران بعض بقوة بهذا التشغيل."),
+    "xo_more": ("{n} more pairs between 0.85 and 0.95 or above are in the table; the strongest are listed first.", "{n} زوج إضافي بين 0.85 وما فوق بالجدول؛ الأقوى مذكورة أولاً."),
     "xo_note": ("One run, one period: the relation between indices changes with the crop stage, so check it again for other months. NDVI comes from the main image (highest of the dates) and the others from the median of the dates, so a part of their difference is only this.",
                 "تشغيل وفترة وحدة: العلاقة بين المؤشرات تتغير مع مرحلة المحصول، فتأكد منها لأشهر ثانية. NDVI من الصورة الأساسية (الأعلى بين التواريخ) والباقي من وسيط التواريخ، فجزء من الفرق بينهم هو هذا فقط."),
     "map": ("Overview map", "خريطة عامة"),
@@ -157,6 +159,11 @@ def _farm_zones(ctx):
     return F[["name", "geometry"]]
 
 
+def _ltr(x):
+    """Keep a Latin name or a signed number in one piece inside an Arabic sentence (a minus sign would otherwise jump to the wrong side)."""
+    return "\u2066" + str(x) + "\u2069"
+
+
 def _extras_html(ctx):
     """Section for the extra indices of the run (empty when it has none): a table with the values on cultivated land, how to use each, and which ones repeat each other."""
     try:
@@ -185,15 +192,10 @@ def _extras_html(ctx):
             return f"<td style='background:{bg}'>{r:.2f}</td>"
         mh = "<th></th>" + "".join(f"<th>{k.upper()}</th>" for k in labels)
         mr = "".join(f"<tr><th>{k.upper()}</th>{''.join(cellc(C[i][j]) for j in range(len(labels)))}</tr>" for i, k in enumerate(labels))
-        notes = []
-        for i in range(len(labels)):
-            for j in range(i + 1, len(labels)):
-                r = C[i][j]
-                if r is None:
-                    continue
-                key = "xo_same" if abs(r) >= 0.95 else ("xo_close" if abs(r) >= 0.85 else None)
-                if key:
-                    notes.append(f"<li>{_bi(key, a=labels[i].upper(), b=labels[j].upper(), r=r)}</li>")
+        pairs = sorted(((abs(C[i][j]), i, j) for i in range(len(labels)) for j in range(i + 1, len(labels)) if C[i][j] is not None and abs(C[i][j]) >= 0.85), reverse=True)
+        notes = [f"<li>{_bi('xo_same' if a >= 0.95 else 'xo_close', a=_ltr(labels[i].upper()), b=_ltr(labels[j].upper()), r=_ltr(f'{C[i][j]:.2f}'))}</li>" for a, i, j in pairs[:MAX_PAIRS]]
+        if len(pairs) > MAX_PAIRS:
+            notes.append(f"<li>{_bi('xo_more', n=len(pairs) - MAX_PAIRS)}</li>")
         nl = f"<ul>{''.join(notes)}</ul>" if notes else f"<p>{_bi('xo_none')}</p>"
         out += (f"<h3>{_bi('xo_title')}</h3><p>{_bi('xo_intro', n=sm['n'])}</p><div class='scroll'><table class='corr'><tr>{mh}</tr>{mr}</table></div>{nl}<p class='note'>{_bi('xo_note')}</p>")
     return out
@@ -349,7 +351,7 @@ main{{max-width:1100px;margin:0 auto;padding:18px 20px 40px}} h2{{color:var(--sl
 .cards{{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin-top:16px}} .card{{background:#fff;border:1px solid var(--line);border-radius:8px;padding:12px 14px}}
 .cl{{font-size:13px;color:#607D8B}} .cv{{font-size:26px;font-weight:700;color:var(--slate)}} .cv small{{font-size:14px;font-weight:400}}
 .scroll{{overflow-x:auto}} table{{border-collapse:collapse;width:100%;background:#fff;font-size:14px}} th,td{{border:1px solid var(--line);padding:6px 8px;text-align:center}}
-td.tl{{text-align:start;font-size:13px;min-width:200px}} table.corr td{{min-width:54px}} tr:first-child th{{background:var(--slate);color:#fff}} tr th:first-child{{text-align:start;background:#ECEFF1;font-weight:700}} tr:first-child th:first-child{{background:var(--slate)}} tr.tot td,tr.tot th{{font-weight:700;background:#E0F2F1}}
+td{{direction:ltr;unicode-bidi:isolate}} td.tl{{direction:inherit;unicode-bidi:normal;text-align:start;font-size:13px;min-width:200px}} table.corr td{{min-width:54px}} tr:first-child th{{background:var(--slate);color:#fff}} tr th:first-child{{text-align:start;background:#ECEFF1;font-weight:700}} tr:first-child th:first-child{{background:var(--slate)}} tr.tot td,tr.tot th{{font-weight:700;background:#E0F2F1}}
 .barrow{{display:grid;grid-template-columns:150px 1fr 110px;gap:10px;align-items:center;margin:6px 0}} .bar{{display:flex;height:18px;background:#ECEFF1;border-radius:3px;overflow:hidden}} .barval{{font-size:13px;color:#546E7A}}
 .lgrow{{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;margin-top:8px}} .lg i{{display:inline-block;width:12px;height:12px;border-radius:2px;margin-inline-end:5px;vertical-align:-1px}}
 .map{{background:#fff;border:1px solid var(--line);padding:6px;text-align:center}} .map img{{max-width:100%;height:auto;image-rendering:pixelated}}
