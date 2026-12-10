@@ -162,6 +162,15 @@ def run(ctx) -> dict:
         "area_in_run_ha": Z.area_in_run_ha.round(2).values,
         "other_field_ha": Z.ha_field_other.round(2).values,
     })
+    from . import extras
+    try:
+        XM = extras.farm_means(ctx, F)
+    except Exception as e:           # the extra columns are a bonus: a problem with them never costs the farms table
+        XM = {}
+        ctx.say("farms", "extra-index means not written: " + str(e)[:150])
+    for k, (mc, ma) in XM.items():
+        T[f"{k}_mean_cultivated"] = np.round(mc, 3)
+        T[f"{k}_mean_farm"] = np.round(ma, 3)
     rows = []
     for name, g in inside.groupby("farm"):
         pl = g[g.planted == 1]

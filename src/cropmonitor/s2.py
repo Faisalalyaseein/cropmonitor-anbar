@@ -13,6 +13,11 @@ STAC_URL = "https://planetarycomputer.microsoft.com/api/stac/v1"
 SCL_MASKED = (0, 1, 3, 8, 9, 10, 11)
 LEVEL_BANDS = {"basic": ("B04", "B08", "SCL"), "full": ("B02", "B03", "B04", "B05", "B08", "B11", "SCL")}
 LEVEL_INDICES = {"basic": ("ndvi", "savi"), "full": ("ndvi", "savi", "ndre", "ndmi", "mndwi", "bsi")}
+# Extra indices a user can add one group at a time (download.extra_indices in the config lists the index names). Each reads only the bands it needs;
+# the composite holds the median over the dates used. The plugin keeps a copy of the groups (a test checks that the two agree).
+INDEX_BANDS = {"ndwi": ("B03", "B08"), "mndwi": ("B03", "B11"), "ndmi": ("B08", "B11"), "ndre": ("B05", "B08"),
+               "bsi": ("B02", "B04", "B08", "B11"), "evi": ("B02", "B04", "B08")}
+EXTRA_GROUPS = {"water": ("ndwi", "mndwi", "ndmi"), "chloro": ("ndre",), "soil": ("bsi",), "evi": ("evi",)}
 SAVI_L = 0.5                 # soil brightness factor: SAVI = (1 + L) (NIR - Red) / (NIR + Red + L), needs the same bands as NDVI
 BILINEAR = {"B05", "B11"}
 PX = 10.0
@@ -43,6 +48,28 @@ def compute_indices(raw: Dict[str, np.ndarray], baseline: float, level: str) -> 
         valid &= raw["B11"] > 0
         out.update(ndre=_nd(r["B08"], r["B05"]), ndmi=_nd(r["B08"], r["B11"]), mndwi=_nd(r["B03"], r["B11"]),
                    bsi=_nd(r["B11"] + r["B04"], r["B08"] + r["B02"]))
+    for k in out:
+        out[k][~valid] = np.nan
+    return out
+
+
+def bands_for(names) -> tuple:
+    """The Sentinel-2 bands (plus SCL, the cloud mask) needed to compute these extra indices."""
+    return tuple(sorted({b for n in names for b in INDEX_BANDS[n]})) + ("SCL",)
+
+
+def compute_extra(raw: Dict[str, np.ndarray], baseline: float, names) -> Dict[str, np.ndarray]:
+    """Extra indices (float32, NaN where cloud, shadow, snow or a needed band has no data). Same reflectance scaling as compute_indices."""
+    off = -1000.0 if baseline >= 4.0 else 0.0
+    r = {k: np.clip((v.astype(np.float32) + off) / 10000.0, 0, 1.5) for k, v in raw.items() if k != "SCL"}
+    valid = ~np.isin(raw["SCL"], SCL_MASKED)
+    for b in {b for n in names for b in INDEX_BANDS[n]}:
+        valid &= raw[b] > 0
+    f = {"ndwi": lambda: _nd(r["B03"], r["B08"]), "mndwi": lambda: _nd(r["B03"], r["B11"]), "ndmi": lambda: _nd(r["B08"], r["B11"]),
+         "ndre": lambda: _nd(r["B08"], r["B05"]),
+         "bsi": lambda: _nd(r["B11"] + r["B04"], r["B08"] + r["B02"]),
+         "evi": lambda: np.clip(2.5 * (r["B08"] - r["B04"]) / (r["B08"] + 6 * r["B04"] - 7.5 * r["B02"] + 1.0), -1.0, 1.5).astype(np.float32)}
+    out = {n: f[n]() for n in names}
     for k in out:
         out[k][~valid] = np.nan
     return out
@@ -87,6 +114,17 @@ class PlanetaryComputer:
         import planetary_computer as pc
         a = pc.sign(info.raw).assets
         names = LEVEL_BANDS[level]
+        with ThreadPoolExecutor(len(names)) as ex:
+            futs = {k: ex.submit(_read_band, a[k].href, bounds, shape, k in BILINEAR, self.epsg) for k in names}
+            return {k: f.result() for k, f in futs.items()}
+
+
+    def read_named(self, info: ItemInfo, bounds, shape, names) -> Dict[str, np.ndarray]:
+        """Read exactly these bands (names as in bands_for) of one scene cut to the block."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        import planetary_computer as pc
+        a = pc.sign(info.raw).assets
         with ThreadPoolExecutor(len(names)) as ex:
             futs = {k: ex.submit(_read_band, a[k].href, bounds, shape, k in BILINEAR, self.epsg) for k in names}
             return {k: f.result() for k, f in futs.items()}

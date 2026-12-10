@@ -45,7 +45,7 @@ def _stages_to_repeat(cfg, plan, force=()):
     state = json.load(open(sp, encoding="utf-8")) if os.path.exists(sp) else {}
     fp = runner.fingerprints(ctx)
     ran, forced = [], set(force)
-    for name in runner.ORDER:
+    for name in runner.active(cfg):
         _, deps, _, out = runner.STAGES[name]
         ok = name not in forced and state.get(name, {}).get("hash") == fp[name] and os.path.exists(ctx.path(out)) and not any(d in ran for d in deps)
         if not ok:

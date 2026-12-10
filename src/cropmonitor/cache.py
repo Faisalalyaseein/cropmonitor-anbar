@@ -70,6 +70,21 @@ class Manifest:
                 return i
         return None
 
+    def find_xscene(self, block: str, item_id: str) -> Optional[dict]:
+        """A cached scene of the extra indices (named index layers of one acquisition cut to this block)."""
+        for i in self.items:
+            if i["block"] == block and i.get("item") == item_id and i["product"] == "scene_xtra" and os.path.exists(i["path"]):
+                return i
+        return None
+
+    def find_extra(self, block: str, start: str, end: str, names=()) -> Optional[dict]:
+        """The extra-indices composite of this block and window if it holds every one of `names` (any of them when names is empty)."""
+        for i in self.items:
+            if i["block"] == block and i["start"] == start and i["end"] == end and i["product"] == "xtra" and os.path.exists(i["path"]):
+                if all(n in (i.get("params") or {}).get("names", []) for n in names):
+                    return i
+        return None
+
     def find(self, block: str, start: str, end: str, indices: str) -> Optional[dict]:
         """A cached item for this block and window that satisfies the requested indices level, and whose file still exists."""
         for i in self.items:

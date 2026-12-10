@@ -174,6 +174,97 @@ class Downloader:
         self.man.save()
         return {"path": path, "n_dates": n_dates, "n_scenes": len(used_all), "n_scenes_reused": n_reused, "bytes": e["bytes"]}
 
+    # ------------------------------------------------------- extra indices
+    def _xscene(self, bid, info, bounds, shape, names):
+        """Extra-index arrays of one scene (float32, NaN masked): from the cache if it holds every wanted index, else the bands are read once and the file is
+        rewritten with the old and the new indices together."""
+        hit = self.man.find_xscene(bid, info.id)
+        have = []
+        if hit:
+            with rasterio.open(hit["path"]) as s:
+                have = [s.descriptions[i] for i in range(s.count)]
+                if all(n in have for n in names):
+                    return {n: _from_int16(s.read(have.index(n) + 1)) for n in names}, True
+        allnames = sorted(set(names) | set(have))
+        raw = self.src.read_named(info, bounds, shape, s2.bands_for(allnames))
+        idx = s2.compute_extra(raw, info.baseline, allnames)
+        path = os.path.join(self.cache, "scenes", bid, f"{info.id}_xtra.tif")
+        _write_tif(path, [_to_int16(idx[n]) for n in allnames], bounds, "int16", NODATA16, allnames, self.epsg)
+        with self._lock:
+            self.man.add(_entry(path, bid, info.date, info.date, "scene_xtra", dict(PARAMS, baseline=info.baseline, cloud=info.cloud, names=allnames), item=info.id))
+            self.man.save()
+        return {n: idx[n] for n in names}, False
+
+    def extras_block(self, bid, w, items, names) -> Optional[dict]:
+        """The extra-indices composite of one block: median over the same dates the main composite used (its scene list), or the clearest days when that is unknown."""
+        bounds = block_bounds(bid, self.block_m)
+        H = W = int(round(self.block_m / PX))
+        main = self.man.find(bid, w["start"], w["end"], self.cfg.level(w))
+        ids = set((main or {}).get("params", {}).get("scenes") or [])
+        use = [i for i in items if i.id in ids] if ids else items
+        dates = pick_dates(use, int(self.cfg["download"]["max_dates"]) if not ids else 99)
+        old = self.man.find_extra(bid, w["start"], w["end"])
+        allnames = sorted(set(names) | set(((old or {}).get("params") or {}).get("names", [])))
+        ref = allnames[0]
+
+        def one_date(arg):
+            d, its = arg
+            day = {k: np.full((H, W), np.nan, np.float32) for k in allnames}
+            used = []
+            for it in its:
+                try:
+                    r, _ = self._xscene(bid, it, bounds, (H, W), allnames)
+                except Exception as e:
+                    self.failed.append({"block": bid, "item": it.id, "error": str(e)[:200]})
+                    self.progress({"event": "scene_failed", "block": bid, "item": it.id, "error": str(e)[:200]})
+                    continue
+                m = np.isnan(day[ref]) & ~np.isnan(r[ref])
+                for k in allnames:
+                    day[k][m] = r[k][m]
+                used.append(it.id)
+            return d, day, used
+
+        with ThreadPoolExecutor(self.workers) as ex:
+            res = list(ex.map(one_date, dates))
+        stacks = {k: [] for k in allnames}
+        used_all, n_dates = [], 0
+        for d, day, used in res:
+            if not used or 100.0 * (~np.isnan(day[ref])).mean() < PARAMS["min_window_valid_pct"]:
+                self.progress({"event": "date_skipped", "block": bid, "date": d, "valid_pct": round(100.0 * (~np.isnan(day[ref])).mean(), 1)})
+                continue
+            used_all.extend(used); n_dates += 1
+            for k in allnames:
+                stacks[k].append(day[k])
+        if not n_dates:
+            return None
+        arrays = [np.where(np.isnan(b), -9999, b).astype(np.float32) for b in (np.nanmedian(np.stack(stacks[k]), 0) for k in allnames)]
+        path = os.path.join(self.cache, "composites", f"{w['start']}_{w['end']}", f"{bid}_xtra.tif")
+        _write_tif(path, arrays, bounds, "float32", -9999, allnames, self.epsg)
+        e = _entry(path, bid, w["start"], w["end"], "xtra", dict(PARAMS, scenes=used_all, n_dates=n_dates, names=allnames))
+        self.man.add(e); self.man.save()
+        return {"path": path, "n_dates": n_dates, "bytes": e["bytes"], "names": allnames}
+
+    def extras_pass(self, plan: Plan) -> dict:
+        """Builds the extra-index composites the config asks for (download.extra_indices) for the blocks of the main window that lack them. Resumable: a block that
+        has every wanted index is never rebuilt, and the single-image files are reused. A failure here never stops the analysis."""
+        names = sorted(self.cfg["extra_indices"])
+        if not names:
+            return {"built": 0, "failed": 0}
+        w = main_window(self.cfg)
+        todo = [b for b in plan.blocks if not self.man.find_extra(b, w["start"], w["end"], names)]
+        done = failed = 0
+        for n, bid in enumerate(todo, 1):
+            self.progress({"event": "extras_start", "n": n, "of": len(todo), "block": bid})
+            try:
+                items = self.src.search(_bbox4326(block_bounds(bid, self.block_m), self.epsg), w["start"], w["end"])
+                r = self.extras_block(bid, w, items, names) if items else None
+            except Exception as e:
+                r = None
+                self.progress({"event": "block_failed", "block": bid, "error": str(e)[:200]})
+            done += bool(r); failed += not r
+            self.progress({"event": "extras_done", "n": n, "of": len(todo), "block": bid, "ok": bool(r)})
+        return {"built": done, "failed": failed}
+
     # ------------------------------------------------------------ true colour
     def truecolor_block(self, bid, w, items) -> Optional[str]:
         """One true-colour image of the block: the clearest day first, gaps (cloud, shadow, tile edges) filled from the next clearest days, at most 3 days."""

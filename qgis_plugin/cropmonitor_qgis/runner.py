@@ -14,6 +14,14 @@ def safe(s: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", s).strip("_")[:40] or "area"
 
 
+# Extra indices the user can add, by group (a copy of cropmonitor.s2.EXTRA_GROUPS: the plugin cannot import the engine; a test checks the two agree)
+EXTRA_GROUPS = {"water": ("ndwi", "mndwi", "ndmi"), "chloro": ("ndre",), "soil": ("bsi",), "evi": ("evi",)}
+
+
+def extra_names(groups) -> list:
+    return sorted({n for g in groups or () for n in EXTRA_GROUPS[g]})
+
+
 def build_config(spec: dict) -> str:
     """spec: kind (nahia|qadaa|layer), names, layer, name_field, selected_only, start, end, jan, cache_dir, results_dir. Returns the config file path."""
     kind = spec["kind"]
@@ -23,7 +31,7 @@ def build_config(spec: dict) -> str:
     else:
         base = safe("+".join(spec["names"]))
     name = (f"{base}_{start}" + ("_summer" if spec.get("season") == "summer" else "") + ("_jan" if spec["jan"] else "") + ("_farms" if spec.get("farm_layer") is not None else "")
-            + ("_extra" if spec.get("extra") else "") + ("_cached" if spec.get("offline") else ""))
+            + ("_extra" if spec.get("extra") or spec.get("extra_groups") else "") + ("_cached" if spec.get("offline") else ""))
     run_dir = os.path.join(spec["results_dir"], name)
     os.makedirs(run_dir, exist_ok=True)
     cfg = {"name": name, "cache_dir": spec["cache_dir"], "work_dir": spec["results_dir"], "crs": 32638, "block_m": 20000, "indices": "basic",
@@ -46,10 +54,12 @@ def build_config(spec: dict) -> str:
         cfg["aoi"] = {"polygon_file": out, "layer": "aoi", "name": base}
         meta.update(layer="aoi", file=out)
     cfg["download"] = {"max_dates": 3 if spec.get("quick", True) else 8, "truecolor": bool(spec.get("truecolor", True)), "offline": bool(spec.get("offline"))}
+    if spec.get("extra_groups"):
+        cfg["extra_indices"] = extra_names(spec["extra_groups"])          # downloaded and analysed after the main images; only the bands these indices need
     if spec.get("extra"):
         cfg["windows"][0]["indices"] = "full"          # also reads B03, B05, B11 so moisture (NDMI) and chlorophyll (NDRE) can be mapped
     cfg["season"] = spec.get("season", "winter")
-    meta.update(season=cfg["season"], quick=bool(spec.get("quick", True)), truecolor=cfg["download"]["truecolor"], extra=bool(spec.get("extra")), offline=bool(spec.get("offline")))
+    meta.update(season=cfg["season"], quick=bool(spec.get("quick", True)), truecolor=cfg["download"]["truecolor"], extra=bool(spec.get("extra")), extra_indices=cfg.get("extra_indices", []), offline=bool(spec.get("offline")))
     if spec.get("farm_layer") is not None:
         fout = os.path.join(run_dir, "farms_in.gpkg")
         o2 = QgsVectorFileWriter.SaveVectorOptions()

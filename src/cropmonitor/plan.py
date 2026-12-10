@@ -30,6 +30,8 @@ class Plan:
     blocks: List[str]
     windows: List[WindowPlan]
     mean_mb_per_block: float = 0.0    # kept for the run's main level; the estimate itself uses each window's own level
+    n_extra_missing: int = 0          # blocks that still lack the extra-index composite (download.extra_indices; counted only when it is not empty)
+    extra_names: List[str] = field(default_factory=list)
     n_truecolor_missing: int = 0      # blocks that still lack the true-colour image (only counted when download.truecolor is on)
     offline: bool = False             # download.offline: nothing is downloaded, only blocks already on this computer are analysed
     skipped: List[str] = field(default_factory=list)      # offline only: blocks of the area that are not on this computer (left out of the analysis)
@@ -99,6 +101,11 @@ def make_plan(cfg) -> Plan:
         import os
         mw = main_window(cfg)
         p.n_truecolor_missing = sum(1 for b in ids if not os.path.exists(tc_path(man.dir, mw, b)))
+    xn = sorted(cfg["extra_indices"])
+    if xn and not offline:
+        mw = main_window(cfg)
+        p.extra_names = xn
+        p.n_extra_missing = sum(1 for b in ids if not man.find_extra(b, mw["start"], mw["end"], xn))
     return p
 
 
@@ -106,6 +113,10 @@ def make_plan(cfg) -> Plan:
 # Sentinel-2 tiles overlap the block (2 to 5 pieces per day) and on how much of each picture is usable.
 TYPICAL = {"basic": {"comp_mb": 28, "date_mb": 10, "dl_min": (0.7, 1.8)},      # dl_min: minutes per block for 3 days / for 8 days
            "full": {"comp_mb": 96, "date_mb": 60, "dl_min": (1.3, 3.2)}}
+# Extra indices, measured once (one 20 km block, one day, 7 indices, 10 Dec 2026): about 7 MB per index per day in the single-image file and 13 MB per index in the
+# composite; the whole extras step took roughly a minute. The minutes are a guess scaled from that one run.
+EXTRA_MB_PER_INDEX_COMP, EXTRA_MB_PER_INDEX_DATE = 13.4, 7.2
+EXTRA_MIN_BASE, EXTRA_MIN_PER_INDEX = 0.3, 0.1
 TC_MB, TC_MIN = 9, 0.5          # one true-colour image per block
 ANALYSIS_MIN = 0.7              # analysis minutes per block
 
@@ -126,6 +137,13 @@ def estimate(p: Plan) -> dict:
         img_lo += nm * nd * 2; img_hi += nm * nd * 5
         mb += nm * (T["comp_mb"] + nd * T["date_mb"])
         minutes += nm * T["dl_min"][0 if p.max_dates <= 3 else 1]
+    if p.n_extra_missing:                  # one more read of the scenes the main window used, with the bands the chosen indices need
+        mw = next((w for w in p.windows), None)
+        days = (dt.date.fromisoformat(mw.end) - dt.date.fromisoformat(mw.start)).days + 1 if mw else 30
+        nd = max(1, min(p.max_dates, -(-days * 2 // 5)))
+        k = len(p.extra_names)
+        mb += p.n_extra_missing * k * (EXTRA_MB_PER_INDEX_COMP + nd * EXTRA_MB_PER_INDEX_DATE)
+        minutes += p.n_extra_missing * (EXTRA_MIN_BASE + EXTRA_MIN_PER_INDEX * k) * nd
     mb += p.n_truecolor_missing * TC_MB
     minutes += p.n_truecolor_missing * TC_MIN + len(p.blocks) * ANALYSIS_MIN
     return {"images": [img_lo, img_hi], "mb": [round(mb * 0.6), round(mb * 1.4)], "minutes": max(2, round(minutes)), "approximate": True}
@@ -139,11 +157,13 @@ def format_plan(p: Plan) -> str:
         L.append(f"Window {w.id} ({w.start} to {w.end}, {w.level}): {done} of {len(p.blocks)} blocks already on this computer, {len(w.missing)} missing")
         if w.missing:
             L.append("  missing: " + ", ".join(w.missing))
+    if p.n_extra_missing:
+        L.append(f"Extra indices ({', '.join(p.extra_names)}): {p.n_extra_missing} of {len(p.blocks)} blocks still to build.")
     L.append("")
     if p.offline:
         L.append(f"Offline: only what is on this computer is used: {len(p.blocks)} block(s) analysed, {len(p.skipped)} left out"
                  + (f" ({', '.join(p.skipped)})" if p.skipped else "") + ". Nothing is downloaded.")
-    elif p.n_missing == 0:
+    elif p.n_missing == 0 and not p.n_extra_missing:
         L.append("Nothing to download. The analysis can start now.")
     else:
         e = estimate(p)
@@ -153,7 +173,7 @@ def format_plan(p: Plan) -> str:
 
 def plan_dict(p: Plan) -> dict:
     """A plain summary for programs (the QGIS plugin): counts, missing blocks, and the size only when it was measured."""
-    return {"name": p.name, "aoi_name": p.aoi_name, "aoi_area_ha": round(p.aoi_area_ha, 1), "n_blocks": len(p.blocks), "n_missing": p.n_missing, "n_truecolor_missing": p.n_truecolor_missing, "offline": p.offline, "n_skipped": len(p.skipped), "skipped": p.skipped,
+    return {"name": p.name, "aoi_name": p.aoi_name, "aoi_area_ha": round(p.aoi_area_ha, 1), "n_blocks": len(p.blocks), "n_missing": p.n_missing, "n_truecolor_missing": p.n_truecolor_missing, "n_extra_missing": p.n_extra_missing, "extra_indices": p.extra_names, "offline": p.offline, "n_skipped": len(p.skipped), "skipped": p.skipped,
             "est_missing_mb": None if p.est_missing_mb is None else round(p.est_missing_mb), "estimate": estimate(p),
             "windows": [{"id": w.id, "start": w.start, "end": w.end, "level": w.level, "cached": len(w.cached), "missing": len(w.missing)} for w in p.windows]}
 

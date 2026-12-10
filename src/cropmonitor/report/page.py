@@ -18,6 +18,7 @@ import rasterio
 
 from .. import __version__
 from .. import aoi as aoi_mod
+from ..analysis import extras as extras_mod
 from ..analysis.classes import FLAGS, NAMES
 from .sample import sample_needs, strata_areas
 from .zonal import zonal
@@ -52,6 +53,35 @@ T = {
     "fc_pct": ("% of farm", "% من القطعة"), "fc_ndvi": ("NDVI of cultivated", "NDVI المزروع"), "fc_dates": ("Image dates", "تواريخ الصور"),
     "fc_pivots": ("Pivots inside / partly", "محاور داخلاً / جزئياً"), "farms_note": ("Planted = cultivated land (pivots and ordinary fields) is at least {p:.0f}% of the farm. NDVI is the April peak. Images: the Sentinel-2 dates the composites were built from.", "مزروعة = الأرض المزروعة (محاور وحقول عادية) لا تقل عن {p:.0f}% من القطعة. NDVI هو ذروة نيسان. الصور: تواريخ Sentinel-2 التي بُني منها المركّب."),
     "farms_cut": ("Only the first {n} of {m} farms are shown here; all of them are in pivots_per_farm.csv.", "تظهر هنا أول {n} من {m} مزرعة؛ كلها بملف pivots_per_farm.csv."),
+    "xi": ("Extra indices", "المؤشرات الإضافية"),
+    "xi_intro": ("These indices were added to the run on request. They describe the cultivated land (classes 1 to 3) from the median of the same Sentinel-2 dates as the main image. They do not change the cultivated area; they describe its condition.",
+                 "هذي المؤشرات انضافت للتشغيل بطلب. تصف الأرض المزروعة (الفئات 1 إلى 3) من وسيط نفس تواريخ الصورة الأساسية. ما تغيّر المساحة المزروعة؛ تصف حالتها."),
+    "xi_idx": ("Index", "المؤشر"), "xi_mean": ("Mean", "المتوسط"), "xi_p10": ("10% of pixels below", "10% من البكسلات أقل من"), "xi_p90": ("90% of pixels below", "90% من البكسلات أقل من"),
+    "xi_what": ("What it measures", "شنو يقيس"), "xi_when": ("When it helps", "متى يفيد"), "xi_read": ("How to read it", "شلون تقرأه"),
+    "xi_ndwi": ("NDWI", "NDWI"), "xi_mndwi": ("MNDWI", "MNDWI"), "xi_ndmi": ("NDMI", "NDMI"), "xi_ndre": ("NDRE", "NDRE"), "xi_bsi": ("BSI", "BSI"), "xi_evi": ("EVI", "EVI"),
+    "xw_ndvi": ("Green cover (red vs near infrared). The base of the whole report: highest value of the dates used", "الغطاء الأخضر (أحمر مقابل تحت أحمر قريب). أساس التقرير كله: أعلى قيمة بين التواريخ المستعملة"),
+    "xn_ndvi": ("Every month of the crop season: is there a crop, how much of the field is green. It levels off when the canopy is dense.", "كل أشهر الموسم: هل في محصول وكم من الحقل أخضر. يتسطّح لما الغطاء يصير كثيف."),
+    "xw_ndwi": ("Open water (green vs near infrared)", "الماء المكشوف (أخضر مقابل تحت أحمر قريب)"),
+    "xw_mndwi": ("Water (green vs shortwave infrared); cleaner than NDWI near buildings and bare soil", "الماء (أخضر مقابل تحت أحمر قصير)؛ أنظف من NDWI قرب العمران والتربة العارية"),
+    "xw_ndmi": ("Water content of the leaves (near vs shortwave infrared)", "رطوبة الأوراق (تحت أحمر قريب مقابل قصير)"),
+    "xw_ndre": ("Chlorophyll (red edge): keeps changing when NDVI is already high", "الكلوروفيل (red edge): يستمر يتغير حتى لما NDVI يكون عالي"),
+    "xw_bsi": ("Bare soil: high where the ground shows, low under a green crop", "التربة العارية: عالي حيث تبين الأرض، واطي تحت محصول أخضر"),
+    "xw_evi": ("Vigour of dense green cover; saturates later than NDVI", "حيوية الغطاء الأخضر الكثيف؛ يشبع أبعد من NDVI"),
+    "xn_ndwi": ("Winter and early season: flooded or irrigated fields at sowing, canals, ponds, fish lakes. On a green crop it is negative.", "الشتاء وأول الموسم: حقول مغمورة أو مروية وقت الزراعة، القنوات، البرك، بحيرات الأسماك. على محصول أخضر يكون سالب."),
+    "xn_mndwi": ("Same uses as NDWI. Prefer it for water near towns or bare ground. A positive value over a field means standing water or very wet soil.", "نفس استعمالات NDWI. فضّله للماء قرب المدن أو الأرض العارية. قيمة موجبة فوق حقل تعني ماء واقف أو تربة مبللة كلش."),
+    "xn_ndmi": ("Mid and late season (stem growth to grain filling) and summer crops: dry or water-stressed patches, uneven irrigation, a basis to compare water use between farms. Low = dry.", "منتصف وآخر الموسم (استطالة الساق إلى امتلاء الحبوب) والمحاصيل الصيفية: بقع جافة أو مجهدة مائياً، ري غير متساوٍ، وأساس لمقارنة استهلاك الماء بين المزارع. الواطئ = جاف."),
+    "xn_ndre": ("Dense canopy, late in the season: differences inside a field or between fields that NDVI no longer shows (nutrient or health problems). Not useful on young or sparse crops.", "غطاء كثيف، آخر الموسم: فروقات داخل الحقل أو بين الحقول ما يبيّنها NDVI بعد (مشاكل تغذية أو صحة). ما يفيد على محاصيل صغيرة أو متفرقة."),
+    "xn_bsi": ("Before and at emergence (Nov to Dec) and on fallow or summer-idle land: tells land that is ready but not planted from a planted field. Falls as the crop covers the soil.", "قبل وعند الإنبات (تشرين الثاني إلى كانون الأول) وعلى الأرض البور أو المتروكة صيفاً: يفرّق الأرض الجاهزة غير المزروعة عن الحقل المزروع. ينزل لما المحصول يغطي التربة."),
+    "xn_evi": ("Peak season on dense crops (pivots), when NDVI is high and flat. Use it to rank farms or fields by vigour, not to give a yield figure.", "ذروة الموسم على المحاصيل الكثيفة (المحاور)، لما NDVI يكون عالي ومسطّح. استعمله لترتيب المزارع أو الحقول حسب الحيوية، مو لإعطاء رقم إنتاج."),
+    "xo_title": ("Do these indices say the same thing?", "هل هذي المؤشرات تقول نفس الشي؟"),
+    "xo_intro": ("Pearson correlation between the pixel values of two indices over the cultivated land of this run ({n:,} pixels sampled). Close to +1 or -1 = the two repeat each other, so one of them is enough. Near 0 = they add different information.",
+                 "ارتباط Pearson بين قيم البكسلات لمؤشرين على الأرض المزروعة بهذا التشغيل (عينة {n:,} بكسل). قريب من +1 أو -1 = المؤشران يكرران بعض، فيكفي واحد منهم. قريب من 0 = كل واحد يضيف معلومة مختلفة."),
+    "xo_same": ("{a} and {b}: r = {r:.2f}. They repeat each other; keep one.", "{a} و{b}: r = {r:.2f}. يكرران بعض؛ احتفظ بواحد."),
+    "xo_close": ("{a} and {b}: r = {r:.2f}. Close; the second adds little.", "{a} و{b}: r = {r:.2f}. قريبان؛ الثاني يضيف قليل."),
+    "xo_diff": ("{a} and {b}: r = {r:.2f}. They carry different information.", "{a} و{b}: r = {r:.2f}. يحملان معلومات مختلفة."),
+    "xo_none": ("No two of the chosen indices repeat each other strongly in this run.", "ماكو مؤشران من المختارة يكرران بعض بقوة بهذا التشغيل."),
+    "xo_note": ("One run, one period: the relation between indices changes with the crop stage, so check it again for other months. NDVI comes from the main image (highest of the dates) and the others from the median of the dates, so a part of their difference is only this.",
+                "تشغيل وفترة وحدة: العلاقة بين المؤشرات تتغير مع مرحلة المحصول، فتأكد منها لأشهر ثانية. NDVI من الصورة الأساسية (الأعلى بين التواريخ) والباقي من وسيط التواريخ، فجزء من الفرق بينهم هو هذا فقط."),
     "map": ("Overview map", "خريطة عامة"),
     "map_note": ("Reduced picture of winter_classes.tif. Small fields can vanish in it; use the QGIS layers for detail.", "صورة مصغّرة من winter_classes.tif. الحقول الصغيرة ممكن تختفي بيها؛ للتفاصيل استخدم طبقات QGIS."),
     "legend": ("Classes", "الفئات"),
@@ -125,6 +155,48 @@ def _farm_zones(ctx):
     nf = spec.get("name_field")
     F["name"] = F[nf].astype(str) if nf and nf in F.columns else ["farm_" + str(i + 1) for i in range(len(F))]
     return F[["name", "geometry"]]
+
+
+def _extras_html(ctx):
+    """Section for the extra indices of the run (empty when it has none): a table with the values on cultivated land, how to use each, and which ones repeat each other."""
+    try:
+        sm = extras_mod.summary(ctx)
+    except Exception:
+        return ""
+    if not sm:
+        return ""
+    names = sm["names"]
+    head = "".join(f"<th>{_bi(k)}</th>" for k in ("xi_idx", "xi_what", "xi_when", "xi_mean", "xi_p10", "xi_p90"))
+    rows = ""
+    for k in names:
+        st = sm["stats"][k]
+        what = _bi("xw_" + k) if ("xw_" + k) in T else ""
+        when = _bi("xn_" + k) if ("xn_" + k) in T else ""
+        rows += f"<tr><th>{k.upper()}</th><td class='tl'>{what}</td><td class='tl'>{when}</td><td>{st['mean']:.2f}</td><td>{st['p10']:.2f}</td><td>{st['p90']:.2f}</td></tr>"
+    out = f"<h2>{_bi('xi')}</h2><p>{_bi('xi_intro')}</p><div class='scroll'><table><tr>{head}</tr>{rows}</table></div>"
+    # overlap with NDVI first, when the run has its raster
+    labels, C = list(names), sm["corr"]
+    if len(labels) > 1:
+        def cellc(r):
+            if r is None:
+                return "<td>-</td>"
+            a = min(abs(r), 1.0)
+            bg = f"rgba(0,121,107,{0.12 + 0.55 * a:.2f})" if a >= 0.8 else f"rgba(96,125,139,{0.05 + 0.2 * a:.2f})"
+            return f"<td style='background:{bg}'>{r:.2f}</td>"
+        mh = "<th></th>" + "".join(f"<th>{k.upper()}</th>" for k in labels)
+        mr = "".join(f"<tr><th>{k.upper()}</th>{''.join(cellc(C[i][j]) for j in range(len(labels)))}</tr>" for i, k in enumerate(labels))
+        notes = []
+        for i in range(len(labels)):
+            for j in range(i + 1, len(labels)):
+                r = C[i][j]
+                if r is None:
+                    continue
+                key = "xo_same" if abs(r) >= 0.95 else ("xo_close" if abs(r) >= 0.85 else None)
+                if key:
+                    notes.append(f"<li>{_bi(key, a=labels[i].upper(), b=labels[j].upper(), r=r)}</li>")
+        nl = f"<ul>{''.join(notes)}</ul>" if notes else f"<p>{_bi('xo_none')}</p>"
+        out += (f"<h3>{_bi('xo_title')}</h3><p>{_bi('xo_intro', n=sm['n'])}</p><div class='scroll'><table class='corr'><tr>{mh}</tr>{mr}</table></div>{nl}<p class='note'>{_bi('xo_note')}</p>")
+    return out
 
 
 def _planted_pivots(ctx, geoms):
@@ -210,13 +282,15 @@ def build(ctx, lang="ar", data=None) -> str:
     if ctx.cfg["farms"] and os.path.exists(fpath):
         fz = pd.read_csv(fpath).sort_values("cultivated_ha", ascending=False)
         shown = fz.head(MAX_FARM_ROWS)
+        xcols = [c[:-len("_mean_cultivated")] for c in fz.columns if c.endswith("_mean_cultivated") and c != "ndvi_mean_cultivated"]
         cell = lambda v, d=1: "-" if v != v else _num(v, d)
         fr = "".join(f"<tr><th>{H.escape(str(r.farm))}</th><td>{int(r.planted)}</td><td>{cell(r.cultivated_ha, 1)}</td><td>{cell(r.cultivated_dunum, 0)}</td><td>{cell(r.cultivated_pct, 0)}</td>"
                      f"<td>{'-' if r.ndvi_mean_cultivated != r.ndvi_mean_cultivated else format(r.ndvi_mean_cultivated, '.2f')}</td><td>{H.escape('' if r.image_dates != r.image_dates else str(r.image_dates))}</td>"
-                     f"<td>{int(r.pivots_inside)} / {int(r.pivots_partial)}</td></tr>" for r in shown.itertuples())
+                     f"<td>{int(r.pivots_inside)} / {int(r.pivots_partial)}</td>" + "".join(f"<td>{cell(getattr(r, k + '_mean_cultivated'), 2)}</td>" for k in xcols) + "</tr>" for r in shown.itertuples())
         cut = f"<p class='note'>{_bi('farms_cut', n=len(shown), m=len(fz))}</p>" if len(fz) > len(shown) else ""
-        hd = "".join(f"<th>{_bi(k)}</th>" for k in ("fc_farm", "fc_planted", "fc_ha", "fc_dunum", "fc_pct", "fc_ndvi", "fc_dates", "fc_pivots"))
+        hd = "".join(f"<th>{_bi(k)}</th>" for k in ("fc_farm", "fc_planted", "fc_ha", "fc_dunum", "fc_pct", "fc_ndvi", "fc_dates", "fc_pivots")) + "".join(f"<th>{k.upper()}</th>" for k in xcols)
         farm_html = (f"<h2>{_bi('farms')}</h2><div class='scroll'><table><tr>{hd}</tr>{fr}</table></div>{cut}<p class='note'>{_bi('farms_note', p=float(ctx.params['report']['contract_partial_min_pct']))}</p>")
+    extras_html = _extras_html(ctx)
     # map
     mp = overview_png(ctx)
     map_html = ""
@@ -247,7 +321,7 @@ def build(ctx, lang="ar", data=None) -> str:
     if tk == "title_summer":
         acc = f"<div class='warn'>{_bi('summer_note')}</div>" + acc
     return PAGE.format(first=first, dir="rtl" if first == "ar" else "ltr", title=H.escape(f"{_t(tk, 0)} / {_t(tk, 1)}"), h1=_bi(tk), meta=metah, cards=cardh, sum=_bi("sum"),
-                       areas=_bi("areas"), head=head, rows=rows, bars=bars, legend=legend, flags=_bi("flags"), fnote=_bi("flags_note"), fhead=fhead, frows=frows, farms=farm_html, map=map_html, acc=acc,
+                       areas=_bi("areas"), head=head, rows=rows, bars=bars, legend=legend, flags=_bi("flags"), fnote=_bi("flags_note"), fhead=fhead, frows=frows, farms=farm_html + extras_html, map=map_html, acc=acc,
                        method=_bi("method"), meth=meth, sources=_bi("sources"), src=src, caveat=_bi("caveat"), sw=H.escape(_t("lang_switch", 0 if first == "ar" else 1)))
 
 
@@ -275,7 +349,7 @@ main{{max-width:1100px;margin:0 auto;padding:18px 20px 40px}} h2{{color:var(--sl
 .cards{{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin-top:16px}} .card{{background:#fff;border:1px solid var(--line);border-radius:8px;padding:12px 14px}}
 .cl{{font-size:13px;color:#607D8B}} .cv{{font-size:26px;font-weight:700;color:var(--slate)}} .cv small{{font-size:14px;font-weight:400}}
 .scroll{{overflow-x:auto}} table{{border-collapse:collapse;width:100%;background:#fff;font-size:14px}} th,td{{border:1px solid var(--line);padding:6px 8px;text-align:center}}
-tr:first-child th{{background:var(--slate);color:#fff}} tr th:first-child{{text-align:start;background:#ECEFF1;font-weight:700}} tr:first-child th:first-child{{background:var(--slate)}} tr.tot td,tr.tot th{{font-weight:700;background:#E0F2F1}}
+td.tl{{text-align:start;font-size:13px;min-width:200px}} table.corr td{{min-width:54px}} tr:first-child th{{background:var(--slate);color:#fff}} tr th:first-child{{text-align:start;background:#ECEFF1;font-weight:700}} tr:first-child th:first-child{{background:var(--slate)}} tr.tot td,tr.tot th{{font-weight:700;background:#E0F2F1}}
 .barrow{{display:grid;grid-template-columns:150px 1fr 110px;gap:10px;align-items:center;margin:6px 0}} .bar{{display:flex;height:18px;background:#ECEFF1;border-radius:3px;overflow:hidden}} .barval{{font-size:13px;color:#546E7A}}
 .lgrow{{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;margin-top:8px}} .lg i{{display:inline-block;width:12px;height:12px;border-radius:2px;margin-inline-end:5px;vertical-align:-1px}}
 .map{{background:#fff;border:1px solid var(--line);padding:6px;text-align:center}} .map img{{max-width:100%;height:auto;image-rendering:pixelated}}

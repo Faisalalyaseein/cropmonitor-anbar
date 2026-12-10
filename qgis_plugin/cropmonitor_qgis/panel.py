@@ -14,7 +14,7 @@ from qgis.PyQt.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateE
 
 from . import env_manager, paths, results
 from .i18n import LANGS, TEXT, lang, set_lang, t
-from .runner import Job, build_config
+from .runner import EXTRA_GROUPS, Job, build_config
 
 MIN_QGIS = 33400
 VIEWER_ESRI = "https://livingatlas.arcgis.com/sentinel2explorer/"      # Esri Sentinel-2 Explorer
@@ -254,9 +254,15 @@ class Panel(QDockWidget):
         lay.addWidget(self.g_farms)
         self.g_opts = Fold(); op = self.g_opts.body_lay
         self.chk_quick = WrapCheck(True); self.chk_tc = WrapCheck(True)
-        self.chk_extra = WrapCheck(); self.chk_offline = WrapCheck()
-        for c in (self.chk_quick, self.chk_tc, self.chk_extra, self.chk_offline):
+        self.lbl_x = QLabel(); self.lbl_x.setWordWrap(True)
+        self.chk_x = {g: WrapCheck() for g in EXTRA_GROUPS}
+        self.chk_offline = WrapCheck()
+        for c in (self.chk_quick, self.chk_tc):
             op.addWidget(c); c.toggled.connect(self._opts_title)
+        op.addWidget(self.lbl_x)
+        for c in self.chk_x.values():
+            op.addWidget(c); c.toggled.connect(self._opts_title)
+        op.addWidget(self.chk_offline); self.chk_offline.toggled.connect(self._opts_title)
         lay.addWidget(self.g_opts)
         self.g_fold = Fold(); f = self.g_fold.body_lay
         self.lbl_hint_fold = QLabel(); self.lbl_hint_fold.setStyleSheet("color:gray;"); self.lbl_hint_fold.setWordWrap(True); f.addWidget(self.lbl_hint_fold)
@@ -285,7 +291,9 @@ class Panel(QDockWidget):
         self.stack.updateGeometry()
 
     def _opts_title(self, *_):
-        parts = [t(k) for c, k in ((self.chk_quick, "s_quick"), (self.chk_tc, "s_tc"), (self.chk_extra, "s_extra"), (self.chk_offline, "s_offline")) if c.isChecked()]
+        parts = [t(k) for c, k in ((self.chk_quick, "s_quick"), (self.chk_tc, "s_tc"), (self.chk_offline, "s_offline")) if c.isChecked()]
+        if any(c.isChecked() for c in self.chk_x.values()):
+            parts.insert(2 if len(parts) >= 2 else len(parts), t("s_extra"))
         self.g_opts.setTitle(t("grp_options") + (": " + ", ".join(parts) if parts else ""))
 
     def _results_tab(self):
@@ -332,13 +340,16 @@ class Panel(QDockWidget):
         self.btn_viewer.setText(t("btn_viewer")); self.btn_viewer.setToolTip(self._tip("tip_viewer")); self.act_esri.setText(t("viewer_esri")); self.act_eo.setText(t("viewer_eo"))
         self.lbl_cache.setText(t("cache_folder")); self.lbl_res.setText(t("result_folder")); self.btn_cache.setText(t("browse")); self.btn_res.setText(t("browse"))
         self.lbl_season_type.setText(t("season_type")); self.chk_quick.setText(t("opt_quick")); self.chk_tc.setText(t("opt_tc"))
-        self.chk_extra.setText(t("opt_extra")); self.chk_offline.setText(t("opt_offline")); self._opts_title()
+        self.lbl_x.setText(t("x_title"))
+        for g, c in self.chk_x.items():
+            c.setText(t("x_" + g)); c.setToolTip(self._tip("tipx_" + g))
+        self.chk_offline.setText(t("opt_offline")); self._opts_title()
         self.cmb_season.blockSignals(True); self.cmb_season.setItemText(0, t("season_winter")); self.cmb_season.setItemText(1, t("season_summer")); self.cmb_season.blockSignals(False)
         self.chk_jan.setText(t("use_jan_summer") if self.cmb_season.currentData() == "summer" else t("use_jan"))
         self.g_farms.setTitle(t("grp_farms")); self.lbl_farms_hint.setText(t("farms_hint")); self.lbl_farm_layer.setText(t("farms_layer"))
         self.lbl_farm_field.setText(t("farms_field")); self.btn_farm_file.setText(t("farms_add")); self.lbl_hint_area.setText(t("hint_area")); self.lbl_hint_fold.setText(t("hint_folders"))
         self.btn_cache_def.setText(t("btn_default")); self.btn_res_def.setText(t("btn_default")); self.btn_merge.setText(t("btn_merge")); self.btn_merge.setToolTip(self._tip("tip_merge"))
-        for w, k in ((self.cmb_season, "tip_season"), (self.lbl_season_type, "tip_season"), (self.chk_quick, "tip_quick"), (self.chk_tc, "tip_tc"), (self.chk_extra, "tip_extra"),
+        for w, k in ((self.cmb_season, "tip_season"), (self.lbl_season_type, "tip_season"), (self.chk_quick, "tip_quick"), (self.chk_tc, "tip_tc"), (self.lbl_x, "tip_extra"),
                      (self.chk_offline, "tip_offline"), (self.g_area, "tip_area"), (self.picker, "tip_list"), (self.cmb_year, "tip_year"), (self.lbl_year, "tip_year"), (self.de_start, "tip_dates"), (self.de_end, "tip_dates"),
                      (self.chk_jan, "tip_jan"), (self.ed_cache, "tip_cache"), (self.lbl_cache, "tip_cache"), (self.ed_res, "tip_results"), (self.lbl_res, "tip_results"),
                      (self.btn_cache_def, "tip_default"), (self.btn_res_def, "tip_default"), (self.btn_plan, "tip_plan"), (self.btn_run, "tip_run"), (self.btn_stop, "tip_stop"),
@@ -533,7 +544,7 @@ class Panel(QDockWidget):
         if self.de_end.date() <= self.de_start.date():
             raise ValueError(t("bad_dates"))
         summer = self.cmb_season.currentData() == "summer"
-        spec = {"season": "summer" if summer else "winter", "quick": self.chk_quick.isChecked(), "truecolor": self.chk_tc.isChecked(), "extra": self.chk_extra.isChecked(), "offline": self.chk_offline.isChecked(), "kind": k, "start": self.de_start.date().toString("yyyy-MM-dd"), "end": self.de_end.date().toString("yyyy-MM-dd"), "jan": summer or self.chk_jan.isChecked(),
+        spec = {"season": "summer" if summer else "winter", "quick": self.chk_quick.isChecked(), "truecolor": self.chk_tc.isChecked(), "extra_groups": [g for g, c in self.chk_x.items() if c.isChecked()], "offline": self.chk_offline.isChecked(), "kind": k, "start": self.de_start.date().toString("yyyy-MM-dd"), "end": self.de_end.date().toString("yyyy-MM-dd"), "jan": summer or self.chk_jan.isChecked(),
                 "cache_dir": self.ed_cache.text().strip(), "results_dir": self.ed_res.text().strip()}
         if k == "layer":
             lyr = self.cmb_layer.currentLayer()
@@ -627,14 +638,16 @@ class Panel(QDockWidget):
                 return t("plan_offline_all", n=tot, m=max(2, have))
             return t("plan_offline", have=have, n=tot, skipped=sk) + "\n" + ", ".join(p["skipped"])
         L = [t("plan_text", ha=f"{p['aoi_area_ha']:,.0f}", n=p["n_blocks"], cached=cached, missing=p["n_missing"])]
-        if p["n_missing"]:
+        if p["n_missing"] or p.get("n_extra_missing"):
             e = p["estimate"]
             gb = f" ({e['mb'][0] / 1000:.1f} - {e['mb'][1] / 1000:.1f} GB)" if e["mb"][1] >= 1000 else ""
-            L.append(t("plan_est", i1=e["images"][0], i2=e["images"][1], m1=f"{e['mb'][0]:,}", m2=f"{e['mb'][1]:,}", gb=gb, min=e["minutes"]))
+            L.append(t("plan_est" if p["n_missing"] else "plan_est_x", i1=e["images"][0], i2=e["images"][1], m1=f"{e['mb'][0]:,}", m2=f"{e['mb'][1]:,}", gb=gb, min=e["minutes"]))
         else:
             L.append(t("plan_nothing", m=max(2, p["n_blocks"])))
         if p.get("n_truecolor_missing"):
             L.append(t("plan_tc", n=p["n_truecolor_missing"]))
+        if p.get("n_extra_missing"):
+            L.append(t("plan_extra", n=p["n_extra_missing"], names=", ".join(p.get("extra_indices", []))))
         return "\n".join(L)
 
     def run(self):
@@ -657,7 +670,7 @@ class Panel(QDockWidget):
     def _event(self, e):
         ev = e.get("event")
         if ev == "plan":
-            self.n_total = max(1, e["n_missing"]) + e.get("n_truecolor_missing", 0) + 10
+            self.n_total = max(1, e["n_missing"]) + e.get("n_truecolor_missing", 0) + e.get("n_extra_missing", 0) + 10
             self.bar.setRange(0, self.n_total)
             self._status(lambda: self._plan_text(e))
             self.log.appendPlainText(self._plan_text(e))
@@ -666,6 +679,12 @@ class Panel(QDockWidget):
         elif ev == "block_done":
             self.n_done += 1; self.bar.setValue(self.n_done)
             self.log.appendPlainText(f"[{e.get('n')}/{e.get('of')}] {e.get('block')} done")
+        elif ev in ("extras_start", "extras_done"):
+            if ev == "extras_done":
+                self.n_done += 1; self.bar.setValue(min(self.n_done, self.n_total))
+                self.log.appendPlainText(f"[extra indices {e.get('n')}/{e.get('of')}] {e.get('block')} {'ok' if e.get('ok') else 'not built'}")
+            else:
+                self._now(lambda: t("now_extra", n=e.get("n"), of=e.get("of")))
         elif ev == "truecolor_done":
             self.n_done += 1; self.bar.setValue(min(self.n_done, self.n_total))
             self._now(lambda: t("now_tc", n=e.get("n"), of=e.get("of")))

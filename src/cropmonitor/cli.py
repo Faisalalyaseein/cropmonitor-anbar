@@ -120,6 +120,11 @@ def _run(a) -> int:
                 Downloader(cfg, progress=out).truecolor_pass(pl)
             except Exception as e:
                 out({"event": "log", "message": "true colour not finished: " + str(e)[:150]})
+        if pl.n_extra_missing:           # extra indices are optional like the true colour: a failure here never stops the analysis
+            try:
+                Downloader(cfg, progress=out).extras_pass(pl)
+            except Exception as e:
+                out({"event": "log", "message": "extra indices not finished: " + str(e)[:150]})
         sm = run_analysis(cfg, progress=out)
         try:           # the report is a nice-to-have: a failure here never turns a finished analysis into an error
             out({"event": "report", "path": _report(cfg, getattr(a, "lang", "ar"))})

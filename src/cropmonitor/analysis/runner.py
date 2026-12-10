@@ -12,7 +12,7 @@ from typing import Callable, Optional
 
 from .. import __version__, stamp
 from ..plan import make_plan
-from . import algae, ancillary, classes, farms, mosaic, patches, pivots, water, wadi, wetfeat
+from . import algae, ancillary, classes, extras, farms, mosaic, patches, pivots, water, wadi, wetfeat
 from .ctx import Ctx
 
 # name: (function, depends on, parameter groups it uses, file that must exist)
@@ -27,23 +27,36 @@ STAGES = {
     "classes_pre": (classes.run_pre, ["mosaic", "wetfeat", "algae"], ["classes"], "analysis.gpkg"),
     "wadi": (wadi.run, ["classes_pre", "ancillary"], ["wadi"], "wadi_corridor_20m.tif"),
     "classes": (classes.run, ["classes_pre", "wadi"], ["classes"], "winter_classes.tif"),
+    "extras": (extras.run, ["mosaic"], [], extras.OUT),          # only when the run asks for extra indices (config extra_indices)
 }
 ORDER = list(STAGES)
+OPTIONAL = {"extras": lambda cfg: bool(cfg["extra_indices"])}      # stages that run only when this is true; a run that never asked for them is unchanged
+
+
+def active(cfg) -> list:
+    """The stages this run uses, in order."""
+    return [n for n in ORDER if n not in OPTIONAL or OPTIONAL[n](cfg)]
 
 
 def _h(obj) -> str:
     return hashlib.sha1(json.dumps(obj, sort_keys=True, default=str).encode()).hexdigest()[:12]
 
 
+def wanted_names(ctx: Ctx) -> list:
+    return extras.wanted(ctx)
+
+
 def fingerprints(ctx: Ctx) -> dict:
     fp = {}
     base = {"aoi": _h(ctx.aoi.geometry.wkt), "blocks": ctx.plan.blocks, "clip": bool(ctx.cfg["clip_to_boundary"]), "jan": bool(ctx.jan_window)}
-    for name in ORDER:
+    for name in active(ctx.cfg):
         _, deps, groups, _ = STAGES[name]
         own = {g: ctx.params[g] for g in groups}
         extra = None
         if name == "mosaic":
             extra = mosaic.signature(ctx)
+        elif name == "extras":
+            extra = [wanted_names(ctx), extras.signature(ctx)]
         parts = [name, own, [fp[d] for d in deps], extra, base if name in ("mosaic", "ancillary", "classes_pre", "classes") else None]
         if stamp.STAGE_VERSION.get(name, 1) > 1:        # only added when raised, so runs made before keep their fingerprints (and are not repeated for nothing)
             parts.append(stamp.STAGE_VERSION[name])
@@ -58,7 +71,8 @@ def run_analysis(cfg, plan=None, ancillary_source=None, progress: Optional[Calla
     state = json.load(open(state_path, encoding="utf-8")) if os.path.exists(state_path) else {}
     fp = fingerprints(ctx)
     ran, skipped = [], []
-    stages = ORDER[:ORDER.index(only_until) + 1] if only_until else ORDER
+    order = active(cfg)
+    stages = order[:order.index(only_until) + 1] if only_until else order
     forced = set(force)
     for name in stages:
         fn, deps, _, out = STAGES[name]
@@ -78,6 +92,7 @@ def run_analysis(cfg, plan=None, ancillary_source=None, progress: Optional[Calla
                "main_window": ctx.main_window, "jan_window": ctx.jan_window, "clip_to_boundary": bool(cfg["clip_to_boundary"]),
                "params": ctx.params, "stages_run": ran, "stages_skipped": skipped, "finished": time.strftime("%Y-%m-%dT%H:%M:%S"),
                "engine_version": __version__, "schema": stamp.SCHEMA,
+               "extra_indices": extras.present(ctx.path(extras.OUT)),
                "sources": ["Sentinel-2 L2A (ESA/Copernicus, via Microsoft Planetary Computer)", ancillary.SOURCES["jrc"], ancillary.SOURCES["worldcover"],
                            ancillary.SOURCES["iolulc"], ancillary.SOURCES["dem"]],
                "caveat": "All thresholds are assumptions, not validated. No accuracy figure exists until the labelled sample has been assessed."}

@@ -188,6 +188,36 @@ def _extra_layers(run_dir: str):
     return [x for x in (ndmi, ndre) if x is not None]
 
 
+# Colour ramps of the extra indices (fixed, so runs can be compared): (value, colour, label)
+XRAMPS = {
+    "ndwi": [(-0.6, "#A6611A", "-0.6"), (-0.2, "#F5F5F5", "-0.2"), (0.0, "#C7E9F5", "0"), (0.3, "#2B8CBE", "0.3"), (0.6, "#084081", "0.6 water")],
+    "mndwi": [(-0.8, "#A6611A", "-0.8"), (-0.2, "#F5F5F5", "-0.2"), (0.0, "#C7E9F5", "0"), (0.3, "#2B8CBE", "0.3"), (0.6, "#084081", "0.6 water")],
+    "ndmi": [(-0.2, "#8C510A", "-0.2 dry"), (0.1, "#F6E8C3", "0.1"), (0.3, "#80CDC1", "0.3"), (0.6, "#01665E", "0.6 moist")],
+    "ndre": [(0.0, "#D73027", "0 low"), (0.2, "#FEE08B", "0.2"), (0.4, "#91CF60", "0.4"), (0.6, "#1A9850", "0.6 high")],
+    "bsi": [(-0.3, "#1A9850", "-0.3 green"), (0.0, "#F7F7B2", "0"), (0.15, "#D8B365", "0.15"), (0.4, "#8C510A", "0.4 bare")],
+    "evi": [(0.0, "#D73027", "0 low"), (0.2, "#FEE08B", "0.2"), (0.45, "#91CF60", "0.45"), (0.8, "#1A9850", "0.8 high")],
+}
+
+
+def _xlayers(run_dir: str):
+    """One layer per extra index of the run (bands of extras_10m.tif, named by the index)."""
+    p = os.path.join(run_dir, "extras_10m.tif")
+    if not os.path.exists(p):
+        return []
+    try:
+        from osgeo import gdal            # band names (descriptions); QGIS ships GDAL
+        ds = gdal.Open(p); names = [ds.GetRasterBand(i + 1).GetDescription() for i in range(ds.RasterCount)]; ds = None
+    except Exception:
+        return []
+    out = []
+    for i, n in enumerate(names, 1):
+        if n in XRAMPS:
+            lyr = _ramp_layer(p, i, t("lyr_" + n), XRAMPS[n])
+            if lyr is not None:
+                out.append(lyr)
+    return out
+
+
 def _change_layer(run_dir: str):
     p = os.path.join(run_dir, "ndvi_change_10m.tif")
     if not os.path.exists(p):
@@ -284,8 +314,8 @@ def load_run(run_dir: str, iface=None) -> str:
             ent = [QgsPalettedRasterRenderer.Class(c, QColor(COLORS[k]), t("cls_" + k)) for c, k in CODES.items()]
             rl.setRenderer(QgsPalettedRasterRenderer(rl.dataProvider(), 1, ent))
             layers.append(rl)
-    hidden = {t("lyr_raster"), t("lyr_change"), t("lyr_savi"), t("lyr_ndmi"), t("lyr_ndre")}
-    for extra in (_change_layer(run_dir), *_extra_layers(run_dir), _savi_layer(run_dir), _ndvi_layer(run_dir), _truecolor_layer(run_dir, meta)):      # bottom of the group: the NDVI map above the true-colour picture
+    hidden = {t("lyr_raster"), t("lyr_change"), t("lyr_savi"), t("lyr_ndmi"), t("lyr_ndre")} | {t("lyr_" + n) for n in XRAMPS}
+    for extra in (_change_layer(run_dir), *_extra_layers(run_dir), *_xlayers(run_dir), _savi_layer(run_dir), _ndvi_layer(run_dir), _truecolor_layer(run_dir, meta)):      # bottom of the group: the NDVI map above the true-colour picture
         if extra is not None:
             layers.append(extra)
     for lyr in layers:

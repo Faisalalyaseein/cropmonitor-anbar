@@ -17,6 +17,7 @@ DEFAULTS = {
     "boundary": {"path": "db/agricontract_monitor.gpkg", "layer": "ref_admin3", "name_field": "adm3_name", "filter": {"adm1_name": "Al-Anbar"}},
     "aoi": {},                    # {"unit": "..."} or {"units": [...]} or {"bbox": [minx, miny, maxx, maxy]} or {"polygon_file": "...", "layer": "..."}
     "windows": [],                # [{"id": "apr", "start": "2026-04-01", "end": "2026-04-30"}]; a window may set its own "indices" (e.g. January needs "full")
+    "extra_indices": [],          # extra indices of the main window, chosen by group: ndwi mndwi ndmi (water, moisture) / ndre (chlorophyll) / bsi (bare soil) / evi
     "download": {"max_dates": 8, "truecolor": False, "offline": False},   # max_dates: clearest days read per block (quick mode = 3); truecolor: also build a true-colour image; offline: never download, analyse only the blocks already cached
     "season": "winter",           # winter or summer: only changes labels and the summary text; the dates and the January reference are set by the windows
     "farms": None,                # optional {"path": ..., "layer": ..., "name_field": ...}: count pivots per farm
@@ -88,6 +89,10 @@ def validate(d) -> list:
             out.append(f"window {w!r}: needs id, start <= end (YYYY-MM-DD)")
         if w.get("indices", "basic") not in INDICES:
             out.append(f"window {w.get('id')!r}: indices must be one of {INDICES}")
+    from .s2 import INDEX_BANDS
+    bad = [n for n in (d.get("extra_indices") or []) if n not in INDEX_BANDS]
+    if bad or not isinstance(d.get("extra_indices"), list):
+        out.append(f"extra_indices must be a list of names from {sorted(INDEX_BANDS)}" + (f" (not: {bad})" if bad else ""))
     if d["report"].get("language") not in ("ar", "en", "both"):
         out.append("report.language must be ar, en or both")
     if d["export"].get("mode") not in ("aggregated", "detailed"):
