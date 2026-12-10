@@ -10,6 +10,7 @@ import os
 import time
 from typing import Callable, Optional
 
+from .. import __version__, stamp
 from ..plan import make_plan
 from . import algae, ancillary, classes, farms, mosaic, patches, pivots, water, wadi, wetfeat
 from .ctx import Ctx
@@ -43,7 +44,10 @@ def fingerprints(ctx: Ctx) -> dict:
         extra = None
         if name == "mosaic":
             extra = mosaic.signature(ctx)
-        fp[name] = _h([name, own, [fp[d] for d in deps], extra, base if name in ("mosaic", "ancillary", "classes_pre", "classes") else None])
+        parts = [name, own, [fp[d] for d in deps], extra, base if name in ("mosaic", "ancillary", "classes_pre", "classes") else None]
+        if stamp.STAGE_VERSION.get(name, 1) > 1:        # only added when raised, so runs made before keep their fingerprints (and are not repeated for nothing)
+            parts.append(stamp.STAGE_VERSION[name])
+        fp[name] = _h(parts)
     return fp
 
 
@@ -73,6 +77,7 @@ def run_analysis(cfg, plan=None, ancillary_source=None, progress: Optional[Calla
     summary = {"farms": farm_info or None, "name": cfg["name"], "aoi": ctx.aoi.name, "aoi_area_ha": round(ctx.aoi.area_ha, 1), "blocks": plan.blocks,
                "main_window": ctx.main_window, "jan_window": ctx.jan_window, "clip_to_boundary": bool(cfg["clip_to_boundary"]),
                "params": ctx.params, "stages_run": ran, "stages_skipped": skipped, "finished": time.strftime("%Y-%m-%dT%H:%M:%S"),
+               "engine_version": __version__, "schema": stamp.SCHEMA,
                "sources": ["Sentinel-2 L2A (ESA/Copernicus, via Microsoft Planetary Computer)", ancillary.SOURCES["jrc"], ancillary.SOURCES["worldcover"],
                            ancillary.SOURCES["iolulc"], ancillary.SOURCES["dem"]],
                "caveat": "All thresholds are assumptions, not validated. No accuracy figure exists until the labelled sample has been assessed."}

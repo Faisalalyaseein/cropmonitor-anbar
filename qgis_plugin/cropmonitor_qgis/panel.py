@@ -301,6 +301,8 @@ class Panel(QDockWidget):
         self.btn_print = QPushButton(); self.btn_print.clicked.connect(self.print_map)
         r2 = QHBoxLayout(); r2.addWidget(self.btn_report); r2.addWidget(self.btn_print); lay.addLayout(r2)
         self.btn_farmmap = QPushButton(); self.btn_farmmap.clicked.connect(self.print_farms); lay.addWidget(self.btn_farmmap)
+        self.lbl_stale = QLabel(); self.lbl_stale.setWordWrap(True); self.lbl_stale.setStyleSheet("background:#FFF4D6;border:1px solid #E0B94A;padding:6px;"); self.lbl_stale.hide(); lay.addWidget(self.lbl_stale)
+        self.btn_update_run = QPushButton(); self.btn_update_run.clicked.connect(self.update_run); self.btn_update_run.hide(); lay.addWidget(self.btn_update_run)
         self.txt = QTextBrowser(); self.txt.setOpenExternalLinks(True); self.txt.setMinimumHeight(220); lay.addWidget(self.txt, 1)
         return w
 
@@ -343,7 +345,7 @@ class Panel(QDockWidget):
                      (self.btn_env, "tip_env"), (self.g_farms, "tip_farms"), (self.cmb_farms, "tip_farms"), (self.cmb_lang, "tip_lang")):
             w.setToolTip(self._tip(k))
         self.btn_plan.setText(t("btn_plan")); self.btn_run.setText(t("btn_run")); self.btn_stop.setText(t("btn_stop"))
-        self.lbl_pick.setText(t("res_pick")); self.btn_load.setText(t("res_load")); self.btn_open.setText(t("res_open")); self.btn_refresh.setText(t("res_refresh")); self.btn_report.setText(t("res_report")); self.btn_report.setToolTip(self._tip("tip_report")); self.btn_print.setText(t("res_print")); self.btn_print.setToolTip(self._tip("tip_print")); self.btn_farmmap.setText(t("res_farmmap")); self.btn_farmmap.setToolTip(self._tip("tip_farmmap"))
+        self.lbl_pick.setText(t("res_pick")); self.btn_load.setText(t("res_load")); self.btn_open.setText(t("res_open")); self.btn_refresh.setText(t("res_refresh")); self.btn_report.setText(t("res_report")); self.btn_report.setToolTip(self._tip("tip_report")); self.btn_print.setText(t("res_print")); self.btn_print.setToolTip(self._tip("tip_print")); self.btn_farmmap.setText(t("res_farmmap")); self.btn_farmmap.setToolTip(self._tip("tip_farmmap")); self.btn_update_run.setText(t("btn_update_run")); self.btn_update_run.setToolTip(self._tip("tip_update_run")); self._show_stale()
         self.lbl_draft.setText(t("draft_banner")); self.txt_help.setHtml(f"<div dir='{'rtl' if ar else 'ltr'}'>{t('help_text')}</div>")
         self._env_text(); self._show_summary()
         if self._status_fn:                    # the status and the current-action lines are re-written in the new language
@@ -720,6 +722,60 @@ class Panel(QDockWidget):
     def _show_summary(self, *_):
         p = self.cmb_runs.currentData()
         self.txt.setHtml(results.summary_html(p) if p else f"<p>{t('res_none')}</p>")
+        self._show_stale()
+
+    def _show_stale(self):
+        """A run made by an older version can be brought up to date from the cache (no download): show the note and the button only then."""
+        if not hasattr(self, "lbl_stale"):
+            return
+        p = self.cmb_runs.currentData() if hasattr(self, "cmb_runs") else None
+        st, ver = results.run_status(p) if p else ("none", None)
+        stale = st in ("old", "unknown")
+        self.lbl_stale.setVisible(stale); self.btn_update_run.setVisible(stale)
+        if stale:
+            self.lbl_stale.setText(t("res_stale", v=ver or t("res_unknown_ver")))
+
+    # ------------------------------------------------------------ update an older run from the cache
+    def update_run(self):
+        p = self.cmb_runs.currentData()
+        if not p:
+            return
+        if not getattr(self, "env_ok", False):
+            QMessageBox.information(self, t("title"), t("merge_need_env")); return
+        cfgp = os.path.join(p, "config.json")
+        if not os.path.exists(cfgp):
+            QMessageBox.warning(self, t("title"), t("upd_no_cfg")); return
+        if QMessageBox.question(self, t("title"), t("upd_confirm")) != QMessageBox.StandardButton.Yes:
+            return
+        args = ["update", "--config", cfgp, "--json-lines", "--lang", lang(), "--cache", self.ed_cache.text().strip(), "--boundary", os.path.join(paths.DATA_DIR, "anbar_admin.gpkg")]
+        self._upd = {"dir": p, "error": None, "archived": None}
+        self.btn_update_run.setEnabled(False); self.bar.setRange(0, 0); self._status(lambda: t("upd_running"))
+        self.log.appendPlainText("> " + " ".join(args))
+        self.job = Job(self)
+        self.job.progress.connect(self._upd_event); self.job.log.connect(self.log.appendPlainText); self.job.done.connect(self._upd_done)
+        self.job.start(args)
+
+    def _upd_event(self, e):
+        ev = e.get("event")
+        if ev == "error":
+            self._upd["error"] = e.get("message")
+        elif ev == "log":
+            self.log.appendPlainText(str(e.get("message", "")))
+            if "copied to" in str(e.get("message", "")):
+                self._upd["archived"] = str(e["message"]).split("copied to", 1)[1].strip()
+        elif ev == "analysis":
+            self.log.appendPlainText(f"[{e.get('stage')}] {e.get('msg', '')}")
+        elif ev == "report":
+            self.log.appendPlainText("report: " + str(e.get("path", "")))
+
+    def _upd_done(self, code):
+        self.btn_update_run.setEnabled(True); self.bar.setRange(0, 1); self.bar.setValue(1 if code == 0 else 0)
+        if code != 0:
+            self._status(lambda: t("upd_failed_status"))
+            QMessageBox.warning(self, t("title"), t("upd_failed", m=self._upd.get("error") or "\n".join(self.job.stderr_tail[-3:]))); return
+        self._status(lambda: t("upd_done"))
+        self.refresh_runs(select=os.path.basename(self._upd["dir"]))
+        QMessageBox.information(self, t("title"), t("upd_done_msg", p=self._upd.get("archived") or ""))
 
     def load_selected(self):
         p = self.cmb_runs.currentData()

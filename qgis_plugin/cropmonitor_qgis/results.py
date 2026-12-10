@@ -21,6 +21,20 @@ COLORS = {"pivot": "#1B7F3B", "pivot_probable": "#5DB85C", "field_other": "#B7DD
 CODES = {1: "pivot", 2: "pivot_probable", 3: "field_other", 10: "algae_on_water", 11: "urban_green"}
 
 
+RUN_SCHEMA = 3          # keep equal to cropmonitor.stamp.SCHEMA (a test checks it): a run made with a lower schema can be updated from the cache
+
+
+def run_status(run_dir: str):
+    """('none' | 'current' | 'old' | 'unknown', engine version or None). 'old' and 'unknown' (made before runs were stamped) can be updated."""
+    try:
+        sm = json.load(open(os.path.join(run_dir, "run_summary.json"), encoding="utf-8"))
+    except Exception:
+        return "none", None
+    if sm.get("schema") is None:
+        return "unknown", sm.get("engine_version")
+    return ("current" if int(sm["schema"]) >= RUN_SCHEMA else "old"), sm.get("engine_version")
+
+
 def list_runs(results_dir: str):
     out = []
     if os.path.isdir(results_dir):

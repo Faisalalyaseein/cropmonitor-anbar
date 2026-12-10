@@ -1,4 +1,4 @@
-"""Command line: cropmonitor units | plan | cache-index | download | analyse. (report, run, plugin come in later slices.)"""
+"""Command line: cropmonitor units | plan | cache-index | download | analyse | update. (report, run, plugin come in later slices.)"""
 import argparse
 import json
 import os
@@ -34,6 +34,11 @@ def main(argv=None) -> int:
     n.add_argument("--until", default=None, help="stop after this stage")
     rp = sub.add_parser("report", help="write report.html for a finished run (areas, flags, map, accuracy plan); needs the analysis done")
     rp.add_argument("--config", required=True); rp.add_argument("--lang", default="ar", choices=["ar", "en"])
+    up = sub.add_parser("update", help="bring a finished run up to this version from the cache (no download); the old results are kept in _previous")
+    up.add_argument("--config", required=True, help="the config.json inside the run folder")
+    up.add_argument("--lang", default="ar", choices=["ar", "en"]); up.add_argument("--dry-run", action="store_true", help="only say what would be repeated")
+    up.add_argument("--json-lines", action="store_true"); up.add_argument("--force", default="", help="comma list of stages to repeat even if unchanged")
+    up.add_argument("--cache", default=None, help="this computer's cache folder, if the run was made elsewhere"); up.add_argument("--boundary", default=None, help="boundary file to use if the one in the config is gone")
     r = sub.add_parser("run", help="plan, download what is missing, then analyse (what the QGIS plugin calls)")
     r.add_argument("--config", required=True)
     r.add_argument("--json-lines", action="store_true", help="one JSON event per line, for programs")
@@ -69,6 +74,8 @@ def main(argv=None) -> int:
             print(_report(config_mod.load(a.config), a.lang))
         elif a.cmd == "run":
             return _run(a)
+        elif a.cmd == "update":
+            return _update(a)
     except (ValueError, FileNotFoundError, KeyError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 2
@@ -124,6 +131,20 @@ def _run(a) -> int:
         import traceback
         traceback.print_exc()
         out({"event": "error", "message": f"{type(e).__name__}: {e}"})
+        return 1
+
+
+def _update(a) -> int:
+    from .update import update_run
+    out = (lambda e: print(json.dumps(e, default=str), flush=True)) if a.json_lines else _show
+    try:
+        info = update_run(a.config, a.lang, a.dry_run, [x for x in a.force.split(",") if x], a.cache, a.boundary, out)
+        if not a.json_lines:
+            print(f"{'Would repeat' if a.dry_run else 'Repeated'}: {(', '.join(info['stages']) if a.dry_run else ', '.join(info.get('stages_run') or [])) or 'no analysis stage (only the farms table and the report)'}; "
+                  f"from version {info['from_version'] or 'unknown'} to {info['to_version']}." + (f" Old results: {info['archived_to']}" if info.get("archived_to") else ""))
+        return 0
+    except Exception as e:
+        out({"event": "error", "message": f"{type(e).__name__}: {e}"}) if a.json_lines else print(f"Error: {e}", file=sys.stderr)
         return 1
 
 
