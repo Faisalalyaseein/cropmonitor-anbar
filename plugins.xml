@@ -1,15 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <plugins>
-  <pyqgis_plugin name="CropMonitor Anbar" version="0.3.3">
+  <pyqgis_plugin name="CropMonitor Anbar" version="0.3.4">
     <description>Winter-crop mapping from Sentinel-2 for Anbar (areas, pivots, review flags). Runs on your computer.</description>
     <about>Pick a nahia or qadaa, press Run: the tool downloads Sentinel-2 images (once, shared between areas), finds cultivated land, pivots and doubtful areas, and loads the result in QGIS. Draft: thresholds are assumptions and no accuracy figure exists yet. English and Arabic interface.</about>
-    <version>0.3.3</version>
+    <version>0.3.4</version>
     <qgis_minimum_version>3.34</qgis_minimum_version>
     <qgis_maximum_version>4.99</qgis_maximum_version>
     <homepage>https://github.com/Faisalalyaseein/cropmonitor-anbar</homepage>
-    <file_name>cropmonitor_qgis_0.3.3.zip</file_name>
+    <file_name>cropmonitor_qgis_0.3.4.zip</file_name>
     <author_name>Faisal Alaa</author_name>
-    <download_url>https://github.com/Faisalalyaseein/cropmonitor-anbar/releases/download/v0.3.3/cropmonitor_qgis_0.3.3.zip</download_url>
+    <download_url>https://github.com/Faisalalyaseein/cropmonitor-anbar/releases/download/v0.3.4/cropmonitor_qgis_0.3.4.zip</download_url>
     <uploaded_by>Faisalalyaseein</uploaded_by>
     <create_date>2026-12-09</create_date>
     <update_date>2026-12-10</update_date>

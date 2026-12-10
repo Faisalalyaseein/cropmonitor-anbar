@@ -17,7 +17,7 @@ from qgis.PyQt.QtCore import QObject, QProcess, QProcessEnvironment, pyqtSignal
 
 from . import paths
 
-DROP = ("PYTHONHOME", "PYTHONPATH", "PROJ_LIB", "PROJ_DATA", "GDAL_DATA", "GDAL_DRIVER_PATH", "QGIS_PREFIX_PATH", "PYTHONSTARTUP",
+DROP = ("PYTHONHOME", "PYTHONPATH", "PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__", "PROJ_LIB", "PROJ_DATA", "GDAL_DATA", "GDAL_DRIVER_PATH", "QGIS_PREFIX_PATH", "PYTHONSTARTUP",
         "PIP_REQUIRE_VIRTUALENV", "PIP_USER", "PIP_TARGET", "PIP_PREFIX", "PIP_CONFIG_FILE", "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL")
 MIN_FREE_MB = 2500          # a guess: the environment itself is a few hundred MB, pip needs room to unpack
 INDEX_URL = "https://pypi.org/simple/"
@@ -61,6 +61,25 @@ def clean_env(pip_in_venv: bool = False) -> QProcessEnvironment:
         env.insert("PIP_REQUIRE_VIRTUALENV", "1")
     _qgis_proxy_env(env)
     return env
+
+
+def ensure_dll_pth():
+    """QGIS 4 (OSGeo4W): the base Python finds its OpenSSL DLLs only in QGIS's bin folder, and since Python 3.8 a module's DLLs are not searched on PATH.
+    Without this, `import ssl` fails in the private environment and pip cannot reach PyPI. A .pth line registers the folder when the environment starts."""
+    qb = paths.qgis_bin()
+    if os.name != "nt" or not qb:
+        return
+    sp = os.path.join(paths.env_dir(), "Lib", "site-packages")
+    if not os.path.isdir(sp):
+        return
+    line = f'import os; os.path.isdir(r"{qb}") and hasattr(os, "add_dll_directory") and os.add_dll_directory(r"{qb}")\n'
+    f = os.path.join(sp, "cropmonitor_dlls.pth")
+    try:
+        if not os.path.exists(f) or open(f, encoding="utf-8").read() != line:
+            with open(f, "w", encoding="utf-8") as fh:
+                fh.write(line)
+    except OSError:
+        pass
 
 
 def hide_console(proc: QProcess):
@@ -267,6 +286,8 @@ class Installer(QObject):
             return
         self.cur = self.steps.pop(0)
         exe = self.cur["exe"]
+        if exe in ("pip_upgrade", "pip_install", "pip_force"):
+            ensure_dll_pth()
         if exe == "pip_upgrade":
             if self.base_pip:
                 return self._next()                  # nothing to upgrade: the environment has no pip of its own
@@ -283,7 +304,7 @@ class Installer(QObject):
             args = self.cur["args"]
         self._say("> " + " ".join([os.path.basename(exe)] + args))
         self.proc = QProcess(self)
-        self.proc.setProcessEnvironment(clean_env(pip_in_venv=("pip" in args)))
+        self.proc.setProcessEnvironment(clean_env(pip_in_venv=("pip" in args and not self.base_pip)))
         hide_console(self.proc)
         self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.proc.readyReadStandardOutput.connect(lambda: self._say(bytes(self.proc.readAllStandardOutput()).decode("utf-8", "replace").rstrip()))

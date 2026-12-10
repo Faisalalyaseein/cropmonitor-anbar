@@ -10,7 +10,7 @@ import os
 from qgis.core import (Qgis, QgsCategorizedSymbolRenderer, QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsFeature, QgsFillSymbol, QgsLayoutExporter, QgsLayoutItemAttributeTable, QgsLayoutItemLabel,
                        QgsLayoutItemLegend, QgsLayoutItemMap, QgsLayoutItemPicture, QgsLayoutFrame, QgsLayoutItemScaleBar, QgsLayoutPoint, QgsLayoutSize, QgsLayoutTableColumn, QgsLegendStyle, QgsPrintLayout, QgsProject,
                        QgsRendererCategory, QgsSingleSymbolRenderer, QgsTextFormat, QgsVectorLayer, QgsField, QgsPalLayerSettings, QgsTextBufferSettings, QgsVectorLayerSimpleLabeling)
-from qgis.PyQt.QtCore import QVariant
+from qgis.PyQt.QtCore import QMetaType, QVariant
 from qgis.PyQt.QtCore import QRectF, Qt
 from qgis.PyQt.QtGui import QColor, QFont
 
@@ -18,6 +18,16 @@ from . import paths, results
 from .i18n import TEXT
 
 MM = Qgis.LayoutUnit.Millimeters
+_LegendStyle = getattr(QgsLegendStyle, "Style", QgsLegendStyle)                           # QGIS 4 needs QgsLegendStyle.Style.Title; QGIS 3 accepts both
+_ContentSource = getattr(QgsLayoutItemAttributeTable, "ContentSource", QgsLayoutItemAttributeTable)
+
+
+def _text_field(name):
+    """A text field for the small memory tables: QMetaType (QGIS 3.38+ and 4; QVariant types are gone in QGIS 4), else the old QVariant (QGIS 3.34)."""
+    try:
+        return QgsField(name, QMetaType.Type.QString)
+    except (AttributeError, TypeError):
+        return QgsField(name, QVariant.String)
 FONT = "Segoe UI"          # has Arabic letters on every Windows computer
 
 
@@ -165,14 +175,14 @@ def print_map(run_dir, out_pdf, size=(210, 297)):
         lg.setTitle(_both("print_legend"))
         lg.setBackgroundEnabled(False)
         lg.setColumnCount(2); lg.setSplitLayer(True); lg.setEqualColumnWidth(True)
-        for sty, size, bold in ((QgsLegendStyle.Title, 10, True), (QgsLegendStyle.Group, 8, True), (QgsLegendStyle.Subgroup, 8, True), (QgsLegendStyle.SymbolLabel, 8, False)):
+        for sty, size, bold in ((_LegendStyle.Title, 10, True), (_LegendStyle.Group, 8, True), (_LegendStyle.Subgroup, 8, True), (_LegendStyle.SymbolLabel, 8, False)):
             lg.rstyle(sty).setTextFormat(_fmt(size, bold))
         lg.attemptMove(QgsLayoutPoint(10, 174, MM))
         lay.addLayoutItem(lg)
         # figures of the selected area(s)
         mem = QgsVectorLayer("None", "figures", "memory")
         pr = mem.dataProvider()
-        pr.addAttributes([QgsField("a", QVariant.String), QgsField("b", QVariant.String), QgsField("c", QVariant.String), QgsField("d", QVariant.String)])
+        pr.addAttributes([_text_field(c) for c in "abcd"])
         mem.updateFields()
         rows = sorted(S.get("areas", []), key=lambda r: -(r.get("cultivated_ha") or 0))
         if len(rows) > 6:               # a page holds about eight rows: the six largest, the rest added together, then the total
@@ -194,7 +204,7 @@ def print_map(run_dir, out_pdf, size=(210, 297)):
         pr.addFeatures(fs)
         prj.addMapLayer(mem, False)
         tb = QgsLayoutItemAttributeTable(lay)
-        tb.setSource(QgsLayoutItemAttributeTable.LayerAttributes); tb.setVectorLayer(mem)
+        tb.setSource(_ContentSource.LayerAttributes); tb.setVectorLayer(mem)
         cols = []
         for attr, key, w in (("a", "print_col_area", 64), ("b", "print_col_ha", 38), ("c", "print_col_dunum", 38), ("d", "print_col_pivots", 34)):
             c = QgsLayoutTableColumn(); c.setAttribute(attr); c.setHeading(_both(key, sep="\n")); c.setWidth(w); cols.append(c)
@@ -337,14 +347,14 @@ def print_farms(run_dir, out_pdf, rows, size=(210, 297)):
                     pass
         lg.setTitle(_both("print_legend")); lg.setBackgroundEnabled(False)
         lg.setColumnCount(2); lg.setSplitLayer(True); lg.setEqualColumnWidth(True)
-        for sty, size_, bold in ((QgsLegendStyle.Title, 10, True), (QgsLegendStyle.Group, 8, True), (QgsLegendStyle.Subgroup, 8, True), (QgsLegendStyle.SymbolLabel, 8, False)):
+        for sty, size_, bold in ((_LegendStyle.Title, 10, True), (_LegendStyle.Group, 8, True), (_LegendStyle.Subgroup, 8, True), (_LegendStyle.SymbolLabel, 8, False)):
             lg.rstyle(sty).setTextFormat(_fmt(size_, bold))
         lg.attemptMove(QgsLayoutPoint(10, 151, MM))
         lay.addLayoutItem(lg)
         # the table
         mem = QgsVectorLayer("None", "farms_table", "memory")
         pr = mem.dataProvider()
-        pr.addAttributes([QgsField(c, QVariant.String) for c in "abcdefgh"])
+        pr.addAttributes([_text_field(c) for c in "abcdefgh"])
         mem.updateFields()
         fs = []
         for r in rows:
@@ -357,7 +367,7 @@ def print_farms(run_dir, out_pdf, rows, size=(210, 297)):
         pr.addFeatures(fs)
         prj.addMapLayer(mem, False)
         tb = QgsLayoutItemAttributeTable(lay)
-        tb.setSource(QgsLayoutItemAttributeTable.LayerAttributes); tb.setVectorLayer(mem)
+        tb.setSource(_ContentSource.LayerAttributes); tb.setVectorLayer(mem)
         cols = []
         for attr, key, w in (("a", "fm_col_farm", 22), ("b", "fm_col_pl", 14), ("c", "fm_col_ha", 15), ("d", "fm_col_du", 16), ("e", "fm_col_pct", 16), ("f", "fm_col_ndvi", 13), ("g", "fm_col_dates", 50), ("h", "fm_col_piv", 24)):
             c = QgsLayoutTableColumn(); c.setAttribute(attr); c.setHeading(_both(key, sep="\n")); c.setWidth(w); cols.append(c)
