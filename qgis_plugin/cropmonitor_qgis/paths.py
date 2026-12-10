@@ -13,6 +13,15 @@ def app_dir() -> str:
     return os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "CropMonitor")
 
 
+def env_root() -> str:
+    """The folder that holds the private environment (and the install log)."""
+    return app_dir()
+
+
+def install_log() -> str:
+    return os.path.join(app_dir(), "install.log")
+
+
 def env_dir() -> str:
     """The private environment. QGIS 3 and QGIS 4 may ship different Python versions, and an environment only works with the Python that made it,
     so a second folder (env_py312 and so on) is used when the existing `env` was made by another version."""

@@ -510,6 +510,7 @@ class Panel(QDockWidget):
         self.installer = env_manager.Installer(self)
         self.installer.log.connect(self.log.appendPlainText)
         self.installer.finished.connect(self._installed)
+        self.installer.failed_hint.connect(lambda key: self.log.appendPlainText(t(key)))
         self.installer.start()
 
     def _installed(self, ok):
