@@ -16,12 +16,13 @@ def zonal(ctx, zones: gpd.GeoDataFrame) -> pd.DataFrame:
     """One row per zone (same order as `zones`): pixels counted in hectares.
     area_in_run_ha     zone area that lies inside the area of interest
     observed_pct       share of that area with a valid April observation (the rest was cloud or no data)
+    ndvi_mean_farm / ndvi_mean_cultivated   mean peak NDVI of the observed pixels of the zone / of its cultivated pixels (NaN when there are none)
     ha_<class>         area of each class; cultivated_ha = classes 1 to 3
     flag_<name>_ha     cultivated area carrying each review flag; flag_any_ha any flag
     """
     zones = zones.reset_index(drop=True)
     n = len(zones)
-    acc = {k: np.zeros(n + 1) for k in ["px", "obs"] + [f"c{c}" for c in NAMES] + [f"f{b}" for b in FLAGS] + ["fany"]}
+    acc = {k: np.zeros(n + 1) for k in ["px", "obs", "ndall", "ndcult", "ncult"] + [f"c{c}" for c in NAMES] + [f"f{b}" for b in FLAGS] + ["fany"]}
     sidx = zones.sindex
     with rasterio.open(ctx.path("winter_classes.tif")) as rc, rasterio.open(ctx.path("winter_flags.tif")) as rf, rasterio.open(ctx.path("ndvi_peak_10m.tif")) as rn:
         H, W = rc.height, rc.width
@@ -45,12 +46,18 @@ def zonal(ctx, zones: gpd.GeoDataFrame) -> pd.DataFrame:
             for c in NAMES:
                 acc[f"c{c}"] += bc(cls == c)
             cult = np.isin(cls, (1, 2, 3))
+            ok = nd > -5
+            acc["ndall"] += np.bincount(i, weights=np.where(ok, nd, 0.0).astype(float), minlength=n + 1)
+            acc["ndcult"] += np.bincount(i, weights=np.where(ok & cult, nd, 0.0).astype(float), minlength=n + 1)
+            acc["ncult"] += bc(ok & cult)
             for b in FLAGS:
                 acc[f"f{b}"] += bc(cult & ((fl & b) > 0))
             acc["fany"] += bc(cult & (fl > 0))
     out = pd.DataFrame(index=range(n))
     out["area_in_run_ha"] = acc["px"][1:] * PX_HA
     out["observed_pct"] = np.where(acc["px"][1:] > 0, 100 * acc["obs"][1:] / np.maximum(acc["px"][1:], 1), np.nan)
+    out["ndvi_mean_farm"] = np.where(acc["obs"][1:] > 0, acc["ndall"][1:] / np.maximum(acc["obs"][1:], 1), np.nan)
+    out["ndvi_mean_cultivated"] = np.where(acc["ncult"][1:] > 0, acc["ndcult"][1:] / np.maximum(acc["ncult"][1:], 1), np.nan)
     for c, name in NAMES.items():
         out[f"ha_{name}"] = acc[f"c{c}"][1:] * PX_HA
     out["cultivated_ha"] = out.ha_pivot + out.ha_pivot_probable + out.ha_field_other

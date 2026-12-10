@@ -190,6 +190,16 @@ def _change_layer(run_dir: str):
     return rl
 
 
+FARM_STATUS = (("planted", "#15803D", "1.0", "solid"), ("partial", "#CA8A04", "0.8", "solid"), ("not_planted", "#64748B", "0.4", "dash"), ("outside_run", "#94A3B8", "0.3", "dot"))
+
+
+def farm_renderer(label=None):
+    """Farm outlines by status: planted (green), partial (amber), not planted (grey dashed). Used on the map and in the print (which passes its own two-language label function)."""
+    label = label or (lambda k: t("farm_" + k))
+    cats = [QgsRendererCategory(k, QgsFillSymbol.createSimple({"color": "0,0,0,0", "outline_color": c, "outline_width": w, "outline_style": st}), label(k)) for k, c, w, st in FARM_STATUS]
+    return QgsCategorizedSymbolRenderer("status", cats)
+
+
 def load_run(run_dir: str, iface=None) -> str:
     """Adds the layers of a run to the project in one group. Returns the group name."""
     meta = {}
@@ -222,8 +232,12 @@ def load_run(run_dir: str, iface=None) -> str:
     if meta.get("farms"):
         fl = QgsVectorLayer(f"{gp}|layername=farms", t("lyr_farms"), "ogr")
         if fl.isValid():
-            fl.setRenderer(QgsSingleSymbolRenderer(QgsFillSymbol.createSimple({"color": "0,0,0,0", "outline_color": "#0F172A", "outline_width": "0.5", "outline_style": "dash"})))
-            ls = QgsPalLayerSettings(); ls.fieldName = "\"farm\" || ' (' || (\"pivots_confirmed\" + \"pivots_probable\") || ')'"; ls.isExpression = True
+            new_table = fl.fields().indexOf("planted") >= 0          # runs made with 0.2.7 or later carry the planted flag and the cultivated area per farm
+            if new_table:
+                fl.setRenderer(farm_renderer())
+            else:
+                fl.setRenderer(QgsSingleSymbolRenderer(QgsFillSymbol.createSimple({"color": "0,0,0,0", "outline_color": "#0F172A", "outline_width": "0.5", "outline_style": "dash"})))
+            ls = QgsPalLayerSettings(); ls.fieldName = "\"farm\"" if new_table else "\"farm\" || ' (' || (\"pivots_confirmed\" + \"pivots_probable\") || ')'"; ls.isExpression = True
             fmt_ = QgsTextFormat(); fmt_.setSize(9); fmt_.setColor(QColor("#0F172A"))
             buf = QgsTextBufferSettings(); buf.setEnabled(True); buf.setSize(0.8); buf.setColor(QColor("white")); fmt_.setBuffer(buf); ls.setFormat(fmt_)
             fl.setLabeling(QgsVectorLayerSimpleLabeling(ls)); fl.setLabelsEnabled(True)

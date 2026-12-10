@@ -48,6 +48,9 @@ T = {
     "fl_near_water_check": ("near water", "قرب الماء"), "fl_reed_marsh_candidate": ("reed or marsh", "قصب أو أهوار"), "fl_small_wetland": ("small wetland", "أرض رطبة صغيرة"),
     "fl_evergreen_candidate": ("green all winter", "أخضر طول الشتاء"), "fl_wadi_candidate": ("wadi", "وادي"), "fl_any": ("any mark", "أي علامة"),
     "farms": ("Farms (largest cultivated area first)", "المزارع (الأكبر مزروعاً أولاً)"),
+    "fc_farm": ("Farm", "القطعة"), "fc_planted": ("Planted (1/0)", "مزروعة (1/0)"), "fc_ha": ("Cultivated (ha)", "المزروع (هكتار)"), "fc_dunum": ("Cultivated (dunum)", "المزروع (دونم)"),
+    "fc_pct": ("% of farm", "% من القطعة"), "fc_ndvi": ("NDVI of cultivated", "NDVI المزروع"), "fc_dates": ("Image dates", "تواريخ الصور"),
+    "fc_pivots": ("Pivots inside / partly", "محاور داخلاً / جزئياً"), "farms_note": ("Planted = cultivated land (pivots and ordinary fields) is at least {p:.0f}% of the farm. NDVI is the April peak. Images: the Sentinel-2 dates the composites were built from.", "مزروعة = الأرض المزروعة (محاور وحقول عادية) لا تقل عن {p:.0f}% من القطعة. NDVI هو ذروة نيسان. الصور: تواريخ Sentinel-2 التي بُني منها المركّب."),
     "farms_cut": ("Only the first {n} of {m} farms are shown here; all of them are in pivots_per_farm.csv.", "تظهر هنا أول {n} من {m} مزرعة؛ كلها بملف pivots_per_farm.csv."),
     "map": ("Overview map", "خريطة عامة"),
     "map_note": ("Reduced picture of winter_classes.tif. Small fields can vanish in it; use the QGIS layers for detail.", "صورة مصغّرة من winter_classes.tif. الحقول الصغيرة ممكن تختفي بيها؛ للتفاصيل استخدم طبقات QGIS."),
@@ -203,14 +206,17 @@ def build(ctx, lang="ar", data=None) -> str:
                     for _, r in pd.concat([stats, tot]).iterrows()) if allz else "".join("<tr><th>" + H.escape(r["name"]) + "</th>" + "".join(f"<td>{_num(r['flag_' + k + '_ha'], 1)}</td>" for k in fkeys) + f"<td>{_num(r.flag_any_ha, 1)}</td></tr>" for _, r in stats.iterrows())
     # farms
     farm_html = ""
-    F = _farm_zones(ctx)
-    if F is not None and len(F):
-        fz = zonal(ctx, F); fz.insert(0, "name", F["name"].values)
-        fz = fz.sort_values("cultivated_ha", ascending=False)
+    fpath = ctx.path("pivots_per_farm.csv")
+    if ctx.cfg["farms"] and os.path.exists(fpath):
+        fz = pd.read_csv(fpath).sort_values("cultivated_ha", ascending=False)
         shown = fz.head(MAX_FARM_ROWS)
-        fr = "".join(f"<tr><th>{H.escape(r['name'])}</th><td>{_num(r.area_in_run_ha, 0)}</td><td>{_num(r.cultivated_ha, 1)}</td><td>{_num(r.ha_pivot + r.ha_pivot_probable, 1)}</td><td>{_num(r.flag_any_ha, 1)}</td></tr>" for _, r in shown.iterrows())
+        cell = lambda v, d=1: "-" if v != v else _num(v, d)
+        fr = "".join(f"<tr><th>{H.escape(str(r.farm))}</th><td>{int(r.planted)}</td><td>{cell(r.cultivated_ha, 1)}</td><td>{cell(r.cultivated_dunum, 0)}</td><td>{cell(r.cultivated_pct, 0)}</td>"
+                     f"<td>{'-' if r.ndvi_mean_cultivated != r.ndvi_mean_cultivated else format(r.ndvi_mean_cultivated, '.2f')}</td><td>{H.escape('' if r.image_dates != r.image_dates else str(r.image_dates))}</td>"
+                     f"<td>{int(r.pivots_inside)} / {int(r.pivots_partial)}</td></tr>" for r in shown.itertuples())
         cut = f"<p class='note'>{_bi('farms_cut', n=len(shown), m=len(fz))}</p>" if len(fz) > len(shown) else ""
-        farm_html = (f"<h2>{_bi('farms')}</h2><div class='scroll'><table><tr><th>{_bi('col_unit')}</th><th>{_bi('col_in')}</th><th>{_bi('col_cult')}</th><th>{_bi('col_piv')} + {_bi('col_prob')}</th><th>{_bi('fl_any')}</th></tr>{fr}</table></div>{cut}")
+        hd = "".join(f"<th>{_bi(k)}</th>" for k in ("fc_farm", "fc_planted", "fc_ha", "fc_dunum", "fc_pct", "fc_ndvi", "fc_dates", "fc_pivots"))
+        farm_html = (f"<h2>{_bi('farms')}</h2><div class='scroll'><table><tr>{hd}</tr>{fr}</table></div>{cut}<p class='note'>{_bi('farms_note', p=float(ctx.params['report']['contract_partial_min_pct']))}</p>")
     # map
     mp = overview_png(ctx)
     map_html = ""

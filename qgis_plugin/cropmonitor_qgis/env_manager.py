@@ -102,6 +102,13 @@ def env_healthy() -> bool:
     return code == 0 and out.splitlines()[-1].strip() == "1"
 
 
+def bundled_version():
+    """Version of the tool package that comes inside this plugin (from the wheel's file name), or None."""
+    w = wheel_files()
+    m = re.match(r"cropmonitor-([0-9][^-]*)-", w[-1]) if w else None
+    return m.group(1) if m else None
+
+
 def wheel_files():
     if not os.path.isdir(paths.WHEELS_DIR):
         return []

@@ -299,6 +299,7 @@ class Panel(QDockWidget):
         self.btn_report = QPushButton(); self.btn_report.clicked.connect(self.open_report)
         self.btn_print = QPushButton(); self.btn_print.clicked.connect(self.print_map)
         r2 = QHBoxLayout(); r2.addWidget(self.btn_report); r2.addWidget(self.btn_print); lay.addLayout(r2)
+        self.btn_farmmap = QPushButton(); self.btn_farmmap.clicked.connect(self.print_farms); lay.addWidget(self.btn_farmmap)
         self.txt = QTextBrowser(); self.txt.setOpenExternalLinks(True); self.txt.setMinimumHeight(220); lay.addWidget(self.txt, 1)
         return w
 
@@ -341,7 +342,7 @@ class Panel(QDockWidget):
                      (self.btn_env, "tip_env"), (self.g_farms, "tip_farms"), (self.cmb_farms, "tip_farms"), (self.cmb_lang, "tip_lang")):
             w.setToolTip(self._tip(k))
         self.btn_plan.setText(t("btn_plan")); self.btn_run.setText(t("btn_run")); self.btn_stop.setText(t("btn_stop"))
-        self.lbl_pick.setText(t("res_pick")); self.btn_load.setText(t("res_load")); self.btn_open.setText(t("res_open")); self.btn_refresh.setText(t("res_refresh")); self.btn_report.setText(t("res_report")); self.btn_report.setToolTip(self._tip("tip_report")); self.btn_print.setText(t("res_print")); self.btn_print.setToolTip(self._tip("tip_print"))
+        self.lbl_pick.setText(t("res_pick")); self.btn_load.setText(t("res_load")); self.btn_open.setText(t("res_open")); self.btn_refresh.setText(t("res_refresh")); self.btn_report.setText(t("res_report")); self.btn_report.setToolTip(self._tip("tip_report")); self.btn_print.setText(t("res_print")); self.btn_print.setToolTip(self._tip("tip_print")); self.btn_farmmap.setText(t("res_farmmap")); self.btn_farmmap.setToolTip(self._tip("tip_farmmap"))
         self.lbl_draft.setText(t("draft_banner")); self.txt_help.setHtml(f"<div dir='{'rtl' if ar else 'ltr'}'>{t('help_text')}</div>")
         self._env_text(); self._show_summary()
         if self._status_fn:                    # the status and the current-action lines are re-written in the new language
@@ -491,7 +492,10 @@ class Panel(QDockWidget):
         else:
             self._env_old = False
             self._env_v = env_manager.installed_version()
-            self.env_ok = bool(self._env_v)
+            b = env_manager.bundled_version()
+            self._env_stale = bool(self._env_v and b and self._env_v != b)       # the plugin was updated but the installed tool package is older
+            self._env_b = b
+            self.env_ok = bool(self._env_v) and not self._env_stale
             self.btn_env.setEnabled(True)
         self._env_text()
 
@@ -500,9 +504,10 @@ class Panel(QDockWidget):
             return
         if self._env_old:
             self.lbl_env.setText(t("env_old_qgis", v=Qgis.QGIS_VERSION)); return
-        self.lbl_env.setText(t("env_ok", v=self._env_v) if self._env_v else t("env_missing"))
-        self.lbl_env.setStyleSheet("color:gray;" if self._env_v else "color:#B91C1C;font-weight:bold;")
-        self.btn_env.setText(t("env_repair") if self._env_v else t("env_install"))
+        stale = getattr(self, "_env_stale", False)
+        self.lbl_env.setText(t("env_stale", v=self._env_v, b=self._env_b) if stale else (t("env_ok", v=self._env_v) if self._env_v else t("env_missing")))
+        self.lbl_env.setStyleSheet("color:gray;" if (self._env_v and not stale) else "color:#B91C1C;font-weight:bold;")
+        self.btn_env.setText(t("env_update") if stale else (t("env_repair") if self._env_v else t("env_install")))
 
     def install(self):
         self.log.appendPlainText(t("env_installing"))
@@ -732,6 +737,36 @@ class Panel(QDockWidget):
             return
         try:
             why = printmap.print_map(p, f)
+        except Exception as e:
+            why = str(e)
+        if why is None:
+            self._status(lambda: t("print_saved", p=f)); QDesktopServices.openUrl(QUrl.fromLocalFile(f))
+        else:
+            QMessageBox.warning(self, t("title"), t("print_no_crops") if why == "no_crops" else t("print_failed", m=why))
+
+    def print_farms(self):
+        """A4 PDF of the farms that are in the current QGIS map view (at most 10): NDVI map, farm numbers, table."""
+        p = self.cmb_runs.currentData()
+        if not p:
+            return
+        from . import printmap
+        cv = self.iface.mapCanvas()
+        try:
+            rows = printmap.farms_in_view(p, cv.extent(), cv.mapSettings().destinationCrs())
+        except Exception as e:
+            QMessageBox.warning(self, t("title"), t("print_failed", m=str(e))); return
+        if rows is None:
+            QMessageBox.information(self, t("title"), t("farmmap_no_farms")); return
+        if not rows:
+            QMessageBox.information(self, t("title"), t("farmmap_none")); return
+        if len(rows) > printmap.MAX_FARMS:
+            QMessageBox.information(self, t("title"), t("farmmap_many", n=len(rows), m=printmap.MAX_FARMS)); return
+        default = os.path.join(p, "farms_map_" + os.path.basename(p) + ".pdf")
+        f, _ = QFileDialog.getSaveFileName(self, t("res_farmmap"), default, "PDF (*.pdf)")
+        if not f:
+            return
+        try:
+            why = printmap.print_farms(p, f, rows)
         except Exception as e:
             why = str(e)
         if why is None:

@@ -9,10 +9,10 @@ import os
 
 from qgis.core import (Qgis, QgsCategorizedSymbolRenderer, QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsFeature, QgsFillSymbol, QgsLayoutExporter, QgsLayoutItemAttributeTable, QgsLayoutItemLabel,
                        QgsLayoutItemLegend, QgsLayoutItemMap, QgsLayoutItemPicture, QgsLayoutFrame, QgsLayoutItemScaleBar, QgsLayoutPoint, QgsLayoutSize, QgsLayoutTableColumn, QgsLegendStyle, QgsPrintLayout, QgsProject,
-                       QgsRendererCategory, QgsSingleSymbolRenderer, QgsTextFormat, QgsVectorLayer, QgsField)
+                       QgsRendererCategory, QgsSingleSymbolRenderer, QgsTextFormat, QgsVectorLayer, QgsField, QgsPalLayerSettings, QgsTextBufferSettings, QgsVectorLayerSimpleLabeling)
 from qgis.PyQt.QtCore import QVariant
 from qgis.PyQt.QtCore import QRectF, Qt
-from qgis.PyQt.QtGui import QFont
+from qgis.PyQt.QtGui import QColor, QFont
 
 from . import paths, results
 from .i18n import TEXT
@@ -218,6 +218,142 @@ def print_map(run_dir, out_pdf, size=(210, 297)):
         ex = QgsLayoutExporter(lay)
         st = QgsLayoutExporter.PdfExportSettings()
         st.dpi = 200
+        res = ex.exportToPdf(out_pdf, st)
+        return None if res == QgsLayoutExporter.ExportResult.Success else f"export_failed:{res}"
+    finally:
+        for l in lyrs + ([mem] if mem is not None else []):
+            prj.removeMapLayer(l.id())
+
+
+# ------------------------------------------------------------------ farms map: the farms in the current QGIS view, with the NDVI, one A4 page
+MAX_FARMS = 10
+
+
+def farms_in_view(run_dir, extent, extent_crs):
+    """The farms of the run that touch the given map extent: a list of dicts (attributes of the `farms` layer), largest cultivated area first.
+    Returns None when the run has no farms layer or it has no planted-area columns (made before version 0.2.7)."""
+    from qgis.core import QgsFeatureRequest, QgsGeometry
+    fl = QgsVectorLayer(f"{os.path.join(run_dir, 'analysis.gpkg')}|layername=farms", "farms", "ogr")
+    if not fl.isValid() or fl.fields().indexOf("planted") < 0:
+        return None
+    box = QgsCoordinateTransform(extent_crs, fl.crs(), QgsProject.instance()).transformBoundingBox(extent)
+    g = QgsGeometry.fromRect(box)
+    rows = []
+    for f in fl.getFeatures(QgsFeatureRequest().setFilterRect(box)):
+        if f.geometry() is not None and f.geometry().intersects(g):
+            rows.append({k: f[k] for k in fl.fields().names() if k != "geometry"})
+    rows.sort(key=lambda r: -(r.get("cultivated_ha") or 0))
+    return rows
+
+
+def _val(v):
+    return None if v is None or (isinstance(v, float) and v != v) or str(v) == "NULL" else v
+
+
+def print_farms(run_dir, out_pdf, rows, size=(210, 297)):
+    """A4 PDF: the farms in `rows` (from farms_in_view, at most MAX_FARMS) on the NDVI map, labelled with the farm name, and a table of them.
+    Returns None when it worked, or a text saying why not."""
+    meta = _meta(run_dir)
+    S = stats(run_dir)
+    gp = os.path.join(run_dir, "analysis.gpkg")
+    nd = results._ndvi_layer(run_dir)
+    if nd is None:
+        return "no_crops"
+    prj = QgsProject.instance()
+    names = ",".join("'" + str(r["farm"]).replace("'", "''") + "'" for r in rows)
+    fl = QgsVectorLayer(f"{gp}|layername=farms", _both("lyr_farms"), "ogr")
+    fl.setSubsetString(f'"farm" IN ({names})')
+    fl.setRenderer(results.farm_renderer(lambda k: _both("farm_" + k)))
+    nd.setName(_both("farmmap_ndvi"))
+    ls = QgsPalLayerSettings(); ls.fieldName = "farm"
+    tf = QgsTextFormat(); qf = QFont(FONT); qf.setBold(True); tf.setFont(qf); tf.setSize(9); tf.setColor(QColor("#0F172A"))
+    buf = QgsTextBufferSettings(); buf.setEnabled(True); buf.setSize(1.0); buf.setColor(QColor("white")); tf.setBuffer(buf); ls.setFormat(tf)
+    fl.setLabeling(QgsVectorLayerSimpleLabeling(ls)); fl.setLabelsEnabled(True)
+    lyrs = [fl, nd]
+    for l in lyrs:
+        prj.addMapLayer(l, False)
+    mem = None
+    try:
+        W, H = size
+        lay = QgsPrintLayout(prj)
+        lay.initializeDefaults()
+        lay.pageCollection().page(0).setPageSize(QgsLayoutSize(W, H, MM))
+        crs = QgsCoordinateReferenceSystem("EPSG:32638")
+        ext = QgsCoordinateTransform(fl.crs(), crs, prj).transformBoundingBox(fl.extent())
+        ext.scale(1.15)
+        win = S.get("window", {})
+        _label(lay, _both("farmmap_title", sep="\n"), 10, 6, W - 20, 14, 13, True, Qt.AlignmentFlag.AlignHCenter)
+        _label(lay, f"{S.get('aoi', '')}   |   {win.get('start', '')}  →  {win.get('end', '')}", 10, 22, W - 20, 7, 10, False, Qt.AlignmentFlag.AlignHCenter)
+        mh = 118
+        mp = QgsLayoutItemMap(lay)
+        mp.attemptMove(QgsLayoutPoint(10, 30, MM)); mp.attemptResize(QgsLayoutSize(W - 20, mh, MM))
+        mp.setCrs(crs); mp.setLayers(lyrs); mp.setKeepLayerSet(True)
+        mp.zoomToExtent(ext)
+        mp.setFrameEnabled(True)
+        lay.addLayoutItem(mp)
+        na = QgsLayoutItemPicture(lay)
+        na.setPicturePath(":/images/north_arrows/layout_default_north_arrow.svg"); na.setLinkedMap(mp)
+        na.attemptMove(QgsLayoutPoint(W - 28, 33, MM)); na.attemptResize(QgsLayoutSize(14, 14, MM))
+        lay.addLayoutItem(na)
+        sb = QgsLayoutItemScaleBar(lay)
+        sb.setStyle("Single Box"); sb.setLinkedMap(mp); sb.setUnits(Qgis.DistanceUnit.Meters)
+        sb.setHeight(3); sb.setNumberOfSegments(2); sb.setNumberOfSegmentsLeft(0)
+        wm = mp.extent().width()
+        sb.setUnitsPerSegment(next((v for v in (50, 100, 200, 250, 500, 1000, 2000, 5000) if v >= wm / 5), 10000)); sb.setUnitLabel("m")
+        sb.setTextFormat(_fmt(8))
+        sb.attemptMove(QgsLayoutPoint(14, 30 + mh - 11, MM))
+        lay.addLayoutItem(sb)
+        lg = QgsLayoutItemLegend(lay)
+        lg.setLinkedMap(mp); lg.setAutoUpdateModel(False)
+        root = lg.model().rootGroup(); root.clear()
+        for l in lyrs:
+            node = root.addLayer(l)
+            if l is nd:                       # hide the "Band 1 (Gray)" line, keep the colour ramp
+                try:
+                    from qgis.core import QgsMapLayerLegendUtils
+                    QgsMapLayerLegendUtils.setLegendNodeOrder(node, [i for i in range(1, len(lg.model().layerLegendNodes(node)))] or [0])
+                    lg.model().refreshLayerLegend(node)
+                except Exception:
+                    pass
+        lg.setTitle(_both("print_legend")); lg.setBackgroundEnabled(False)
+        lg.setColumnCount(2); lg.setSplitLayer(True); lg.setEqualColumnWidth(True)
+        for sty, size_, bold in ((QgsLegendStyle.Title, 10, True), (QgsLegendStyle.Group, 8, True), (QgsLegendStyle.Subgroup, 8, True), (QgsLegendStyle.SymbolLabel, 8, False)):
+            lg.rstyle(sty).setTextFormat(_fmt(size_, bold))
+        lg.attemptMove(QgsLayoutPoint(10, 151, MM))
+        lay.addLayoutItem(lg)
+        # the table
+        mem = QgsVectorLayer("None", "farms_table", "memory")
+        pr = mem.dataProvider()
+        pr.addAttributes([QgsField(c, QVariant.String) for c in "abcdefgh"])
+        mem.updateFields()
+        fs = []
+        for r in rows:
+            f = QgsFeature(mem.fields())
+            ha, du, pc, nv = (_val(r.get(k)) for k in ("cultivated_ha", "cultivated_dunum", "cultivated_pct", "ndvi_mean_cultivated"))
+            dts = _val(r.get("image_dates")) or "-"
+            f.setAttributes([str(r["farm"]), str(int(r.get("planted") or 0)), "-" if ha is None else f"{ha:,.1f}", "-" if du is None else f"{du:,.0f}", "-" if pc is None else f"{pc:.0f}%",
+                             "-" if nv is None else f"{nv:.2f}", dts, f"{int(r.get('pivots_inside') or 0)} / {int(r.get('pivots_partial') or 0)}"])
+            fs.append(f)
+        pr.addFeatures(fs)
+        prj.addMapLayer(mem, False)
+        tb = QgsLayoutItemAttributeTable(lay)
+        tb.setSource(QgsLayoutItemAttributeTable.LayerAttributes); tb.setVectorLayer(mem)
+        cols = []
+        for attr, key, w in (("a", "fm_col_farm", 22), ("b", "fm_col_pl", 14), ("c", "fm_col_ha", 15), ("d", "fm_col_du", 16), ("e", "fm_col_pct", 16), ("f", "fm_col_ndvi", 13), ("g", "fm_col_dates", 50), ("h", "fm_col_piv", 24)):
+            c = QgsLayoutTableColumn(); c.setAttribute(attr); c.setHeading(_both(key, sep="\n")); c.setWidth(w); cols.append(c)
+        tb.setColumns(cols)
+        tb.setContentTextFormat(_fmt(7.5)); tb.setHeaderTextFormat(_fmt(7.5, True))
+        tb.setShowGrid(True); tb.setCellMargin(1.4)
+        lay.addMultiFrame(tb)
+        fr = QgsLayoutFrame(lay, tb)
+        th = 10 + 6.2 * len(rows)
+        fr.attemptSetSceneRect(QRectF(10, 194, W - 20, th))
+        tb.addFrame(fr)
+        pmin = float((meta.get("params") or {}).get("contract_partial_min_pct", 10))
+        _label(lay, _both("farmmap_note", sep="\n", p=pmin), 10, 194 + th + 3, W - 20, 12, 6.5)
+        _label(lay, "Sentinel-2 L2A (ESA/Copernicus) via Microsoft Planetary Computer  |  CropMonitor " + str(S.get("version", "")) + "  |  " + str(S.get("made", "")), 10, 289, W - 20, 5, 6)
+        ex = QgsLayoutExporter(lay)
+        st = QgsLayoutExporter.PdfExportSettings(); st.dpi = 200
         res = ex.exportToPdf(out_pdf, st)
         return None if res == QgsLayoutExporter.ExportResult.Success else f"export_failed:{res}"
     finally:
