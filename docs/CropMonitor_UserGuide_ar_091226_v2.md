@@ -76,7 +76,7 @@ CropMonitor (اسمها في QGIS: CropMonitor Anbar) إضافة (Plugin) لبر
 
 
 1. افتح QGIS، ثم القائمة Plugins ثم Manage and Install Plugins.
-2. اختر Install from ZIP، وحدّد الملف cropmonitor_qgis_0.3.0.zip، ثم اضغط Install Plugin.
+2. اختر Install from ZIP، وحدّد الملف cropmonitor_qgis_0.3.1.zip، ثم اضغط Install Plugin.
 3. ستظهر لوحة CropMonitor بتبويبات: **تشغيل** و**النتائج** و**مساعدة**. اختر لغة الواجهة (عربي أو إنكليزي) من أعلى اللوحة. تتغير النصوص فقط، ولا تتأثر اختياراتك.
 
 فيما يلي لوحة CropMonitor بعد التثبيت، والأرقام تقابل الخطوات المشروحة في هذا الدليل:

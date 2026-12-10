@@ -22,6 +22,10 @@ def main(argv=None) -> int:
     v.add_argument("--config", required=True)
     c = sub.add_parser("cache-index", help="register results of the earlier scripts in the cache index (nothing is copied)")
     c.add_argument("--config", required=True); c.add_argument("--legacy-run", required=True)
+    mg = sub.add_parser("cache-merge", help="add the composites, scenes and water/DEM tiles of another cache folder to this cache (files are copied, nothing is downloaded)")
+    mg.add_argument("--cache", required=True, help="the cache folder to add to (yours)"); mg.add_argument("--from", dest="src", required=True, help="the other person's cache folder")
+    mg.add_argument("--dry-run", action="store_true", help="only count what would be added")
+    mg.add_argument("--no-scenes", action="store_true", help="leave out the single-image files (about half the size); the analysis only needs the composites")
     d = sub.add_parser("download", help="download what is missing (resumable); asks before starting unless --yes")
     d.add_argument("--config", required=True); d.add_argument("--yes", action="store_true")
     n = sub.add_parser("analyse", help="winter-crop map from the downloaded images; repeats only the stages whose inputs or thresholds changed")
@@ -46,6 +50,12 @@ def main(argv=None) -> int:
         elif a.cmd == "availability":
             from .plan import availability
             print(json.dumps(availability(config_mod.load(a.config)), indent=1))
+        elif a.cmd == "cache-merge":
+            from .cache import Manifest, merge_from
+            r = merge_from(Manifest(a.cache), a.src, dry_run=a.dry_run, scenes=not a.no_scenes)
+            print(("Would add" if a.dry_run else "Added") + f": {r['added']} items and {r['ancillary']} water/DEM tiles ({r['bytes'] / 1e9:.2f} GB); already here and kept: {r['kept']}"
+                  + (f" ({r['differ']} of them differ in size: check)" if r["differ"] else "") + (f"; listed but not found there: {r['missing']}" if r["missing"] else "")
+                  + (f"; indexed outside that cache folder, not copied: {r['outside']}" if r["outside"] else ""))
         elif a.cmd == "cache-index":
             cfg = config_mod.load(a.config)
             m = Manifest(cfg.path(cfg["cache_dir"]))

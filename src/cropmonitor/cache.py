@@ -11,6 +11,7 @@ import glob
 import json
 import os
 import re
+import shutil
 from typing import Dict, List, Optional
 
 import rasterio
@@ -28,6 +29,21 @@ class Manifest:
         if os.path.exists(self.path):
             with open(self.path, encoding="utf-8") as f:
                 self.items = json.load(f)["items"]
+            for i in self.items:                    # a cache copied to another computer or folder still finds its files
+                i["path"] = self._rebase(i["path"])
+
+    def _rebase(self, p: str) -> str:
+        """The file named in the manifest, or, when it is not at that place any more, the same file under this cache folder (composites/ and scenes/ keep their layout)."""
+        if os.path.exists(p):
+            return p
+        parts = [x for x in re.split(r"[\\/]+", p) if x]
+        for root in ("composites", "scenes"):
+            if root in parts:
+                k = len(parts) - 1 - parts[::-1].index(root)
+                cand = os.path.join(self.dir, *parts[k:])
+                if os.path.exists(cand):
+                    return cand
+        return p
 
     def save(self):
         os.makedirs(self.dir, exist_ok=True)
@@ -104,3 +120,52 @@ def index_legacy_run(manifest: Manifest, run_dir: str, block_m: int = 20000) -> 
             manifest.add(_entry(p, block_id(b, block_m), w["start"], w["end"], "idx8", dict(LEGACY_PARAMS, max_dates=w.get("max_dates", 8))))
             n += 1
     return n
+
+
+def merge_from(dst: "Manifest", src_dir: str, dry_run: bool = False, scenes: bool = True) -> dict:
+    """Adds what another cache folder holds (composites, scenes, water and DEM tiles) to this one, copying the files and merging the indexes.
+    A block and window that exist on both sides are kept as they are here (counted as `kept` and, when the files differ in size, as `differ`).
+    scenes=False leaves the single-image files out (the analysis needs only the composites; the scenes are only needed to build a different window without downloading).
+    Safe to repeat: files already copied are skipped, so an interrupted merge is finished by running it again."""
+    src = Manifest(src_dir)
+    out = {"added": 0, "kept": 0, "differ": 0, "missing": 0, "outside": 0, "bytes": 0, "ancillary": 0}
+    have = {Manifest._key(i): i for i in dst.items}
+    for it in src.items:
+        if not scenes and it["product"].startswith("scene"):
+            continue
+        if not os.path.exists(it["path"]):
+            out["missing"] += 1
+            continue
+        k = Manifest._key(it)
+        if k in have:
+            out["kept"] += 1
+            if os.path.exists(have[k]["path"]) and os.path.getsize(have[k]["path"]) != os.path.getsize(it["path"]):
+                out["differ"] += 1
+            continue
+        rel = os.path.relpath(it["path"], src_dir)
+        if rel.startswith(".."):
+            out["outside"] += 1              # a file indexed in place outside the cache folder (results of the earlier scripts): not copied
+            continue
+        target = os.path.join(dst.dir, rel)
+        out["added"] += 1
+        out["bytes"] += os.path.getsize(it["path"])
+        if not dry_run:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            if not (os.path.exists(target) and os.path.getsize(target) == os.path.getsize(it["path"])):
+                shutil.copy2(it["path"], target)
+            new = dict(it); new["path"] = os.path.abspath(target)
+            dst.add(new)
+    anc = os.path.join(src_dir, "ancillary")
+    for d, _, fs in os.walk(anc):
+        for f in fs:
+            rel = os.path.relpath(os.path.join(d, f), src_dir)
+            target = os.path.join(dst.dir, rel)
+            if not os.path.exists(target):
+                out["ancillary"] += 1
+                out["bytes"] += os.path.getsize(os.path.join(d, f))
+                if not dry_run:
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    shutil.copy2(os.path.join(d, f), target)
+    if not dry_run:
+        dst.save()
+    return out

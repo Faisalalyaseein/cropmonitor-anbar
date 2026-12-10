@@ -266,6 +266,7 @@ class Panel(QDockWidget):
             f.addWidget(lbl); rr = QHBoxLayout(); rr.addWidget(ed, 1); rr.addWidget(btn); rr.addWidget(bd); f.addLayout(rr)
         self.btn_cache.clicked.connect(lambda: self._browse(self.ed_cache)); self.btn_res.clicked.connect(lambda: self._browse(self.ed_res))
         self.btn_cache_def.clicked.connect(lambda: self.ed_cache.setText(paths.default_cache())); self.btn_res_def.clicked.connect(lambda: self.ed_res.setText(paths.default_results()))
+        self.btn_merge = QPushButton(); self.btn_merge.clicked.connect(self.merge_cache); f.addWidget(self.btn_merge)
         lay.addWidget(self.g_fold)
         self.g_log = Fold()
         self.log = QPlainTextEdit(); self.log.setReadOnly(True); self.log.setMaximumBlockCount(2000); self.log.setLayoutDirection(Qt.LayoutDirection.LeftToRight); self.log.setMinimumHeight(140)
@@ -334,7 +335,7 @@ class Panel(QDockWidget):
         self.chk_jan.setText(t("use_jan_summer") if self.cmb_season.currentData() == "summer" else t("use_jan"))
         self.g_farms.setTitle(t("grp_farms")); self.lbl_farms_hint.setText(t("farms_hint")); self.lbl_farm_layer.setText(t("farms_layer"))
         self.lbl_farm_field.setText(t("farms_field")); self.btn_farm_file.setText(t("farms_add")); self.lbl_hint_area.setText(t("hint_area")); self.lbl_hint_fold.setText(t("hint_folders"))
-        self.btn_cache_def.setText(t("btn_default")); self.btn_res_def.setText(t("btn_default"))
+        self.btn_cache_def.setText(t("btn_default")); self.btn_res_def.setText(t("btn_default")); self.btn_merge.setText(t("btn_merge")); self.btn_merge.setToolTip(self._tip("tip_merge"))
         for w, k in ((self.cmb_season, "tip_season"), (self.lbl_season_type, "tip_season"), (self.chk_quick, "tip_quick"), (self.chk_tc, "tip_tc"), (self.chk_extra, "tip_extra"),
                      (self.chk_offline, "tip_offline"), (self.g_area, "tip_area"), (self.picker, "tip_list"), (self.cmb_year, "tip_year"), (self.lbl_year, "tip_year"), (self.de_start, "tip_dates"), (self.de_end, "tip_dates"),
                      (self.chk_jan, "tip_jan"), (self.ed_cache, "tip_cache"), (self.lbl_cache, "tip_cache"), (self.ed_res, "tip_results"), (self.lbl_res, "tip_results"),
@@ -743,6 +744,50 @@ class Panel(QDockWidget):
             self._status(lambda: t("print_saved", p=f)); QDesktopServices.openUrl(QUrl.fromLocalFile(f))
         else:
             QMessageBox.warning(self, t("title"), t("print_no_crops") if why == "no_crops" else t("print_failed", m=why))
+
+    # ------------------------------------------------------------ cache sharing
+    def merge_cache(self):
+        """Adds the cache folder of another person to ours: asks which folder and what to copy, counts first, copies after a yes."""
+        if not getattr(self, "env_ok", False):
+            QMessageBox.information(self, t("title"), t("merge_need_env")); return
+        dst = self.ed_cache.text().strip()
+        if not dst:
+            return
+        src = QFileDialog.getExistingDirectory(self, t("merge_pick"), os.path.expanduser("~"))
+        if not src:
+            return
+        if os.path.normcase(os.path.abspath(src)) == os.path.normcase(os.path.abspath(dst)) or not os.path.exists(os.path.join(src, "manifest.json")):
+            QMessageBox.warning(self, t("title"), t("merge_bad_src")); return
+        box = QMessageBox(self); box.setWindowTitle(t("title")); box.setText(t("merge_which"))
+        b_comp = box.addButton(t("merge_comp"), QMessageBox.ButtonRole.AcceptRole); b_all = box.addButton(t("merge_all"), QMessageBox.ButtonRole.AcceptRole); box.addButton(t("cancel"), QMessageBox.ButtonRole.RejectRole)
+        box.exec_() if hasattr(box, "exec_") else box.exec()
+        if box.clickedButton() not in (b_comp, b_all):
+            return
+        self._merge = {"src": src, "dst": dst, "scenes": box.clickedButton() is b_all}
+        self._merge_run(dry=True)
+
+    def _merge_run(self, dry):
+        m = self._merge
+        args = ["cache-merge", "--cache", m["dst"], "--from", m["src"]] + ([] if m["scenes"] else ["--no-scenes"]) + (["--dry-run"] if dry else [])
+        self.btn_merge.setEnabled(False)
+        self.log.appendPlainText("> " + " ".join(args))
+        self.job = Job(self)
+        self.job.log.connect(self.log.appendPlainText)
+        self.job.done.connect(lambda code, d=dry: self._merge_done(code, d))
+        self.job.start(args, json_lines=False)
+
+    def _merge_done(self, code, dry):
+        self.btn_merge.setEnabled(True)
+        out = (self.job.stdout or "").strip().splitlines()
+        line = out[-1] if out else ""
+        if code != 0:
+            QMessageBox.warning(self, t("title"), t("merge_failed", m=line or "\n".join(self.job.stderr_tail[-3:]))); return
+        if dry:
+            if QMessageBox.question(self, t("title"), t("merge_confirm", m=line)) == QMessageBox.StandardButton.Yes:
+                self._merge_run(dry=False)
+        else:
+            self._status(lambda: t("merge_done")); self.refresh_env()
+            QMessageBox.information(self, t("title"), t("merge_done_msg", m=line))
 
     def print_farms(self):
         """A4 PDF of the farms that are in the current QGIS map view (at most 10): NDVI map, farm numbers, table."""
