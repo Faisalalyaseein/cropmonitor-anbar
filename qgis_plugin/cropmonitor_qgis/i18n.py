@@ -85,7 +85,7 @@ TEXT = {
     "finished": {"en": "Finished. Results are loaded in the map. The HTML report is under Results.", "ar": "انتهى. النتائج محمّلة بالخارطة. تقرير HTML موجود بتبويب Results."},
     "farm_planted": {"en": "Farm: planted", "ar": "قطعة مزروعة"}, "farm_partial": {"en": "Farm: partly planted", "ar": "قطعة مزروعة جزئياً"},
     "farm_not_planted": {"en": "Farm: not planted", "ar": "قطعة غير مزروعة"}, "farm_outside_run": {"en": "Farm: outside the run", "ar": "قطعة خارج التحليل"},
-    "res_farmmap": {"en": "Farms map (current view, PDF)", "ar": "خارطة القطع (المنظر الحالي، PDF)"},
+    "res_farmmap": {"en": "Farms map (current view, PDF)", "ar": "خارطة القطع بالمنظر الحالي (PDF)"},
     "tip_farmmap": {"en": "Zoom the QGIS map to the farms you want (up to 10), then press: an A4 PDF with the NDVI map, the farm numbers and a table (planted area, share of the farm, NDVI, image dates).", "ar": "قرّب خارطة QGIS على القطع المطلوبة (لحد 10)، ثم اضغط: ملف PDF بحجم A4 فيه خارطة NDVI وأرقام القطع وجدول (المساحة المزروعة، نسبتها من القطعة، NDVI، تواريخ الصور)."},
     "farmmap_no_farms": {"en": "This run has no farms table. Run it again with a farms layer (and the tool version 0.2.7 or later).", "ar": "هذا التشغيل ما بيه جدول قطع. أعد التشغيل مع طبقة المزارع (والنسخة 0.2.7 أو أحدث)."},
     "farmmap_none": {"en": "No farm lies in the current map view. Zoom to the farms first.", "ar": "ما كو قطع بمنظر الخارطة الحالي. قرّب على القطع أولاً."},
