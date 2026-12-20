@@ -1,6 +1,6 @@
 """The plan: what this run needs, what is already on this computer, what is missing. Never downloads anything."""
 from dataclasses import dataclass, field
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from . import aoi as aoi_mod
 from .cache import Manifest, SATISFIES, SIZE_REFERENCE
@@ -36,6 +36,7 @@ class Plan:
     offline: bool = False             # download.offline: nothing is downloaded, only blocks already on this computer are analysed
     skipped: List[str] = field(default_factory=list)      # offline only: blocks of the area that are not on this computer (left out of the analysis)
     max_dates: int = 8                # clearest days read per block (download.max_dates), needed for the estimate
+    smart: Optional[dict] = None      # smart block skipping (config smart_skip): what was protected, scanned, skipped and why; None when the option is off
 
     @property
     def n_missing(self) -> int:
@@ -59,11 +60,28 @@ def main_window(cfg) -> dict:
     return next((w for w in cfg.windows if w["id"] == mw), cfg.windows[0])
 
 
-def make_plan(cfg) -> Plan:
+def make_plan(cfg, fresh: bool = False) -> Plan:
+    """fresh=True works the smart-skip decisions out again from the files on this computer; otherwise a run that already started keeps the blocks it chose
+    (smart_skip.json in its folder), so its analysis, report and update always see the same blocks."""
     area = aoi_mod.load_aoi(cfg)
     bl = blocks_for(area.geometry, cfg["block_m"])
     ids = [block_id(b, cfg["block_m"]) for b in bl]
     man = Manifest(cfg.path(cfg["cache_dir"]))
+    smart = None
+    ss = cfg["smart_skip"]
+    if ss["mode"] != "off" and not cfg["download"].get("offline"):         # offline already uses only what is here
+        from . import prescan
+        w0 = main_window(cfg)
+        fz = None if fresh or ss["mode"] != "on" else prescan.load_frozen(cfg, w0)
+        if fz:
+            dec = {b: {"action": "skip" if b in fz["skipped"] else "keep", "reason": fz["skipped"].get(b) or fz["kept"].get(b, "kept"), "scan": ({"status": "ok", **fz["scans"][b]} if b in fz.get("scans", {}) else None)} for b in ids}
+        else:
+            dec = prescan.classify(cfg, ids, w0, man)
+        smart = dict(prescan.summary(dec, ss["mode"]), decisions=dec)
+        if ss["mode"] == "on":
+            ids = [b for b in ids if dec[b]["action"] != "skip"]
+            if not ids:
+                raise ValueError("Every block of this area looks empty in these dates, so nothing is left to analyse. Use the 'show only' mode to see the list, or turn the option off.")
     def mb_for(level):
         for prod in SIZE_REFERENCE[level]:          # the product that matches the level best (basic: ndvi_peak first), not a mixture
             st = man.stats(prod)
@@ -97,6 +115,7 @@ def make_plan(cfg) -> Plan:
         ids = have
     p = Plan(cfg["name"], area.name, area.area_ha, cfg["crs"], cfg["indices"], cfg["block_m"], ids, wps, mb_for(cfg["indices"]))
     p.offline, p.skipped, p.max_dates = offline, skipped, int(cfg["download"]["max_dates"])
+    p.smart = smart
     if cfg["download"].get("truecolor") and not offline:
         import os
         mw = main_window(cfg)
@@ -159,6 +178,12 @@ def format_plan(p: Plan) -> str:
             L.append("  missing: " + ", ".join(w.missing))
     if p.n_extra_missing:
         L.append(f"Extra indices ({', '.join(p.extra_names)}): {p.n_extra_missing} of {len(p.blocks)} blocks still to build.")
+    if p.smart:
+        sm = p.smart
+        L.append(f"Smart skipping ({sm['mode']}): {sm['n_protected']} block(s) protected (river, farms, contracts, your areas or already here), {sm['n_scan_kept']} kept after the scan, "
+                 f"{sm['n_skipped']} {'skipped' if sm['mode'] == 'on' else 'would be skipped'}, {sm['n_to_scan']} still to scan (about {max(1, round(sm['n_to_scan'] * 0.25))} minutes).")
+        for x in sm["skipped"]:
+            L.append(f"  {'skipped' if sm['mode'] == 'on' else 'would skip'} {x['block']}: {x['reason']}" + (f" (compact green cells {x['c22'].get('0.3')} at NDVI 0.3)" if x.get("c22") else ""))
     L.append("")
     if p.offline:
         L.append(f"Offline: only what is on this computer is used: {len(p.blocks)} block(s) analysed, {len(p.skipped)} left out"
@@ -175,6 +200,7 @@ def plan_dict(p: Plan) -> dict:
     """A plain summary for programs (the QGIS plugin): counts, missing blocks, and the size only when it was measured."""
     return {"name": p.name, "aoi_name": p.aoi_name, "aoi_area_ha": round(p.aoi_area_ha, 1), "n_blocks": len(p.blocks), "n_missing": p.n_missing, "n_truecolor_missing": p.n_truecolor_missing, "n_extra_missing": p.n_extra_missing, "extra_indices": p.extra_names, "offline": p.offline, "n_skipped": len(p.skipped), "skipped": p.skipped,
             "est_missing_mb": None if p.est_missing_mb is None else round(p.est_missing_mb), "estimate": estimate(p),
+            "smart": None if not p.smart else {k: v for k, v in p.smart.items() if k not in ("decisions", "kept")},
             "windows": [{"id": w.id, "start": w.start, "end": w.end, "level": w.level, "cached": len(w.cached), "missing": len(w.missing)} for w in p.windows]}
 
 

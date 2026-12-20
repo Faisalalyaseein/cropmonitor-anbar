@@ -2,7 +2,7 @@
 
 QGIS plugin and Python tool that maps cultivated land and centre-pivot irrigation circles from free Sentinel-2 images, for the Directorate of Agriculture and the Governorate of Anbar (Iraq). It runs on your own computer; the images and results stay there.
 
-**Status: draft (v0.6.0, experimental).** All thresholds are assumptions and no accuracy figure exists yet. Use the numbers to plan field checks, not as final statistics.
+**Status: draft (v0.7.0, experimental).** All thresholds are assumptions and no accuracy figure exists yet. Use the numbers to plan field checks, not as final statistics.
 
 ## What it gives you
 - Cultivated area (winter crops, April; summer crops are experimental) per nahia or qadaa or any polygon layer.
@@ -17,13 +17,13 @@ QGIS plugin and Python tool that maps cultivated land and centre-pivot irrigatio
 3. Tick "Show also experimental plugins", then search "CropMonitor Anbar" and install.
 
 **Option 2: from a ZIP**
-1. Download `cropmonitor_qgis_0.6.0.zip` from [Releases](https://github.com/Faisalalyaseein/cropmonitor-anbar/releases/latest).
+1. Download `cropmonitor_qgis_0.7.0.zip` from [Releases](https://github.com/Faisalalyaseein/cropmonitor-anbar/releases/latest).
 2. QGIS > Plugins > Manage and Install Plugins > Install from ZIP.
 
 On first run press **Install components** (internet, about 5 to 10 minutes, once per computer).
 
 ## User guide (Arabic)
-`docs/CropMonitor_UserGuide_ar_101226_v3.pdf` (also `.docx`).
+`docs/CropMonitor_UserGuide_ar_201226_v4.pdf` (also `.docx`).
 
 ## دليل مختصر
 إضافة QGIS تقدّر المساحات المزروعة والمحاور المحورية من صور Sentinel-2 المجانية لمديرية زراعة الأنبار ومحافظة الأنبار. التشغيل على جهازك والصور والنتائج تبقى عنده. نسخة تجريبية: الحدود افتراضات ولم تُقَس الدقة. طريقة التثبيت أعلاه، والشرح الكامل في الدليل.

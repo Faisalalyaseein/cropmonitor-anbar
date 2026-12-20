@@ -39,6 +39,8 @@ def main(argv=None) -> int:
     up.add_argument("--lang", default="ar", choices=["ar", "en"]); up.add_argument("--dry-run", action="store_true", help="only say what would be repeated")
     up.add_argument("--json-lines", action="store_true"); up.add_argument("--force", default="", help="comma list of stages to repeat even if unchanged")
     up.add_argument("--cache", default=None, help="this computer's cache folder, if the run was made elsewhere"); up.add_argument("--boundary", default=None, help="boundary file to use if the one in the config is gone")
+    ps = sub.add_parser("prescan", help="smart block skipping: scan the blocks that need it (small reads at 160 m) and list what would be skipped; no full download")
+    ps.add_argument("--config", required=True); ps.add_argument("--json-lines", action="store_true")
     r = sub.add_parser("run", help="plan, download what is missing, then analyse (what the QGIS plugin calls)")
     r.add_argument("--config", required=True)
     r.add_argument("--json-lines", action="store_true", help="one JSON event per line, for programs")
@@ -50,8 +52,17 @@ def main(argv=None) -> int:
             print("\n".join(aoi_mod.list_units(cfg)))
         elif a.cmd == "plan":
             cfg = config_mod.load(a.config)
-            pl = make_plan(cfg)
+            pl = make_plan(cfg, fresh=True)
             print(json.dumps(plan_dict(pl), indent=1) if a.json else format_plan(pl))
+        elif a.cmd == "prescan":
+            from . import prescan
+            cfg = config_mod.load(a.config)
+            if cfg["smart_skip"]["mode"] == "off":
+                raise ValueError("smart_skip.mode is off in this config: set it to preview or on first")
+            out = (lambda e: print(json.dumps(e, default=str), flush=True)) if a.json_lines else _show
+            prescan.prepare(cfg, progress=out)
+            pl = make_plan(cfg, fresh=True)
+            print(json.dumps(plan_dict(pl)["smart"], indent=1) if a.json_lines else format_plan(pl))
         elif a.cmd == "availability":
             from .plan import availability
             print(json.dumps(availability(config_mod.load(a.config)), indent=1))
@@ -94,6 +105,10 @@ def _show(e: dict):
         print(f"    scene {e['item']} failed: {e['error']}", flush=True)
     elif ev == "block_failed":
         print(f"    block {e['block']} failed: {e['error']} (will be retried next time)", flush=True)
+    elif ev == "prescan_start":
+        print(f"Pre-scan of {e['n']} block(s), about {e['minutes']} minutes (small reads at 160 m, no full download) ...", flush=True)
+    elif ev == "prescan_block":
+        print(f"    pre-scan {e['n']}/{e['of']} {e['block']}: " + (f"error {e['error']} (the block is kept)" if e.get("error") else f"{e['status']}, compact green cells {e.get('c22')}"), flush=True)
     elif ev == "analysis":
         print(f"[{e['stage']}] {e['msg']}", flush=True)
     elif ev == "block_done":
@@ -108,7 +123,22 @@ def _run(a) -> int:
     out = (lambda e: print(json.dumps(e, default=str), flush=True)) if a.json_lines else _show
     try:
         cfg = config_mod.load(a.config)
-        pl = make_plan(cfg)
+        ss = cfg["smart_skip"]["mode"]
+        if ss != "off" and not cfg["download"].get("offline"):         # optional: judge the blocks first (small reads), then plan only the ones worth downloading
+            from . import prescan
+            dec = prescan.prepare(cfg, progress=out)
+            pl = make_plan(cfg, fresh=True)
+            run_dir = os.path.join(cfg.path(cfg["work_dir"]), cfg["name"])
+            prescan.write_layer(cfg, dec, os.path.join(run_dir, "block_decisions.gpkg"))
+            if ss == "on":
+                from .plan import main_window
+                prescan.save_frozen(cfg, main_window(cfg), dec)
+            out({"event": "smart", **{k: v for k, v in plan_dict(pl)["smart"].items()}, "layer": os.path.join(run_dir, "block_decisions.gpkg")})
+            if ss == "preview":
+                out({"event": "smart_preview", "layer": os.path.join(run_dir, "block_decisions.gpkg"), **plan_dict(pl)["smart"]})
+                return 0
+        else:
+            pl = make_plan(cfg)
         out({"event": "plan", **plan_dict(pl)})
         if pl.n_missing:
             st = Downloader(cfg, progress=out).run(pl, os.path.join(cfg.path(cfg["work_dir"]), cfg["name"], "state.json"))

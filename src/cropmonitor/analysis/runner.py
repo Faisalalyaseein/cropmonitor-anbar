@@ -88,7 +88,8 @@ def run_analysis(cfg, plan=None, ancillary_source=None, progress: Optional[Calla
         json.dump(state, open(state_path, "w", encoding="utf-8"), indent=1)
         ran.append(name)
     farm_info = farms.run(ctx) if only_until is None else {}
-    summary = {"farms": farm_info or None, "name": cfg["name"], "aoi": ctx.aoi.name, "aoi_area_ha": round(ctx.aoi.area_ha, 1), "blocks": plan.blocks,
+    summary = {"smart_skip": None if not plan.smart else {k: v for k, v in plan.smart.items() if k != "decisions"},
+               "farms": farm_info or None, "name": cfg["name"], "aoi": ctx.aoi.name, "aoi_area_ha": round(ctx.aoi.area_ha, 1), "blocks": plan.blocks,
                "main_window": ctx.main_window, "jan_window": ctx.jan_window, "clip_to_boundary": bool(cfg["clip_to_boundary"]),
                "params": ctx.params, "stages_run": ran, "stages_skipped": skipped, "finished": time.strftime("%Y-%m-%dT%H:%M:%S"),
                "engine_version": __version__, "schema": stamp.SCHEMA,

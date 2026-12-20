@@ -119,6 +119,17 @@ class PlanetaryComputer:
             return {k: f.result() for k, f in futs.items()}
 
 
+    def read_lowres(self, info: ItemInfo, bounds, n: int) -> Dict[str, np.ndarray]:
+        """B04, B08 and SCL of one scene over the block as an n x n grid (160 m for a 20 km block). Reads the image overviews, so only a small part of the file is fetched."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        import planetary_computer as pc
+        a = pc.sign(info.raw).assets
+        names = ("B04", "B08", "SCL")
+        with ThreadPoolExecutor(3) as ex:
+            futs = {k: ex.submit(_read_lowres, a[k].href, bounds, n, self.epsg) for k in names}
+            return {k: f.result() for k, f in futs.items()}
+
     def read_named(self, info: ItemInfo, bounds, shape, names) -> Dict[str, np.ndarray]:
         """Read exactly these bands (names as in bands_for) of one scene cut to the block."""
         from concurrent.futures import ThreadPoolExecutor
@@ -128,6 +139,21 @@ class PlanetaryComputer:
         with ThreadPoolExecutor(len(names)) as ex:
             futs = {k: ex.submit(_read_band, a[k].href, bounds, shape, k in BILINEAR, self.epsg) for k in names}
             return {k: f.result() for k, f in futs.items()}
+
+
+def _read_lowres(href, bounds, n, epsg):
+    import rasterio
+    from rasterio.enums import Resampling
+    from rasterio.transform import from_origin
+    from rasterio.vrt import WarpedVRT
+    from rasterio.windows import from_bounds
+    with rasterio.Env(GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR", CPL_VSIL_CURL_ALLOWED_EXTENSIONS=".tif,.tiff", GDAL_HTTP_MAX_RETRY="4", GDAL_HTTP_RETRY_DELAY="2"):
+        with rasterio.open(href) as src:
+            if src.crs is None or src.crs.to_epsg() != epsg:
+                res = (bounds[2] - bounds[0]) / n
+                with WarpedVRT(src, crs=f"EPSG:{epsg}", transform=from_origin(bounds[0], bounds[3], res, res), width=n, height=n, resampling=Resampling.nearest, src_nodata=0, nodata=0) as v:
+                    return v.read(1)
+            return src.read(1, window=from_bounds(*bounds, transform=src.transform), out_shape=(n, n), boundless=True, fill_value=0, resampling=Resampling.nearest)
 
 
 def _read_band(href, bounds, shape, bilinear, epsg, indexes=1):

@@ -20,6 +20,9 @@ DEFAULTS = {
     "extra_indices": [],          # extra indices of the main window, chosen by group: ndwi mndwi ndmi (water, moisture) / ndre (chlorophyll) / bsi (bare soil) / evi
     "download": {"max_dates": 8, "truecolor": False, "offline": False},   # max_dates: clearest days read per block (quick mode = 3); truecolor: also build a true-colour image; offline: never download, analyse only the blocks already cached
     "season": "winter",           # winter or summer: only changes labels and the summary text; the dates and the January reference are set by the windows
+    "smart_skip": {               # optional second way to choose blocks: skip places with no farming. mode off (default), preview (scan and list only, nothing downloaded) or on
+        "mode": "off", "river": None, "river_km": 20, "keep_polygon": None, "skip_polygon": None,
+        "scan_dates": 2, "ndvi": 0.3, "min_compact_cells": 1, "min_valid_pct": 50},
     "farms": None,                # optional {"path": ..., "layer": ..., "name_field": ...}: count pivots per farm
     "contracts": None,            # optional {"path": ..., "layer": ...}
     "clip_to_boundary": False,
@@ -103,6 +106,17 @@ def validate(d) -> list:
         out.append("season must be winter or summer")
     if d.get("farms") and not d["farms"].get("path"):
         out.append("farms needs a path (and optionally layer, name_field)")
+    ss = d["smart_skip"]
+    if ss.get("mode") not in ("off", "preview", "on"):
+        out.append("smart_skip.mode must be off, preview or on")
+    if ss.get("ndvi") not in (0.25, 0.3, 0.35):
+        out.append("smart_skip.ndvi must be 0.25, 0.3 or 0.35")
+    if not isinstance(ss.get("scan_dates"), int) or not 1 <= ss["scan_dates"] <= 4:
+        out.append("smart_skip.scan_dates must be a whole number from 1 to 4")
+    if not isinstance(ss.get("min_compact_cells"), int) or ss["min_compact_cells"] < 1:
+        out.append("smart_skip.min_compact_cells must be a whole number, at least 1 (0 would keep every block)")
+    if not isinstance(ss.get("river_km"), (int, float)) or ss["river_km"] < 0:
+        out.append("smart_skip.river_km must be a number, 0 or more")
     if d["block_m"] <= 0:
         out.append("block_m must be positive")
     return out

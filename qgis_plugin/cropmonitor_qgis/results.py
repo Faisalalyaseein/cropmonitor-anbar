@@ -244,6 +244,37 @@ def farm_renderer(label=None):
     return QgsCategorizedSymbolRenderer("status", cats)
 
 
+DECISIONS = (("kept", "46,125,50,35", "#2E7D32"), ("skipped", "198,40,40,70", "#C62828"), ("would_skip", "239,108,0,70", "#EF6C00"), ("not_scanned", "117,117,117,35", "#757575"))
+
+
+def decisions_layer(path: str):
+    """block_decisions.gpkg of a run that used the smart skipping: every block, green kept, red skipped, orange would be skipped (preview), grey not scanned."""
+    if not os.path.exists(path):
+        return None
+    lyr = QgsVectorLayer(f"{path}|layername=blocks", t("lyr_blocks"), "ogr")
+    if not lyr.isValid():
+        return None
+    cats = [QgsRendererCategory(k, QgsFillSymbol.createSimple({"color": fill, "outline_color": line, "outline_width": "0.5"}), t("blk_" + k)) for k, fill, line in DECISIONS]
+    lyr.setRenderer(QgsCategorizedSymbolRenderer("action", cats))
+    ls = QgsPalLayerSettings(); ls.fieldName = "\"block\" || ' ' || \"reason\""; ls.isExpression = True
+    fmt_ = QgsTextFormat(); fmt_.setSize(8); fmt_.setColor(QColor("#0F172A"))
+    buf = QgsTextBufferSettings(); buf.setEnabled(True); buf.setSize(0.7); buf.setColor(QColor("white")); fmt_.setBuffer(buf); ls.setFormat(fmt_)
+    lyr.setLabeling(QgsVectorLayerSimpleLabeling(ls)); lyr.setLabelsEnabled(True)
+    return lyr
+
+
+def load_decisions(path: str, iface=None) -> bool:
+    """Puts the block decisions on the map (used after a 'show only' run, which has no other results)."""
+    lyr = decisions_layer(path)
+    if lyr is None:
+        return False
+    QgsProject.instance().addMapLayer(lyr)
+    if iface is not None and not lyr.extent().isEmpty():
+        iface.mapCanvas().setExtent(iface.mapCanvas().mapSettings().layerExtentToOutputExtent(lyr, lyr.extent().scaled(1.05)))
+        iface.mapCanvas().refresh()
+    return True
+
+
 def load_run(run_dir: str, iface=None) -> str:
     """Adds the layers of a run to the project in one group. Returns the group name."""
     meta = {}
@@ -272,6 +303,9 @@ def load_run(run_dir: str, iface=None) -> str:
     if b.isValid():
         b.setRenderer(QgsSingleSymbolRenderer(QgsFillSymbol.createSimple({"color": "0,0,0,0", "outline_color": "#1e293b", "outline_width": "0.7"})))
         layers.append(b)
+    dl = decisions_layer(os.path.join(run_dir, "block_decisions.gpkg"))
+    if dl is not None:
+        layers.append(dl)
     # farms and pivots
     if meta.get("farms"):
         fl = QgsVectorLayer(f"{gp}|layername=farms", t("lyr_farms"), "ogr")

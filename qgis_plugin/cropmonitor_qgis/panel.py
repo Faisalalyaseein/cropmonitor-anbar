@@ -270,6 +270,10 @@ class Panel(QDockWidget):
         for c in self.chk_x.values():
             op.addWidget(c); c.toggled.connect(self._opts_title)
         op.addWidget(self.chk_offline); self.chk_offline.toggled.connect(self._opts_title)
+        self.lbl_smart = QLabel(); self.lbl_smart.setWordWrap(True); self.cmb_smart = QComboBox()
+        for k in ("off", "preview", "on"):
+            self.cmb_smart.addItem("", k)
+        op.addWidget(self.lbl_smart); op.addWidget(self.cmb_smart); self.cmb_smart.currentIndexChanged.connect(self._opts_title)
         lay.addWidget(self.g_opts)
         self.g_fold = Fold(); f = self.g_fold.body_lay
         self.lbl_hint_fold = QLabel(); self.lbl_hint_fold.setStyleSheet("color:gray;"); self.lbl_hint_fold.setWordWrap(True); f.addWidget(self.lbl_hint_fold)
@@ -301,6 +305,9 @@ class Panel(QDockWidget):
         parts = [t(k) for c, k in ((self.chk_quick, "s_quick"), (self.chk_tc, "s_tc"), (self.chk_offline, "s_offline")) if c.isChecked()]
         if any(c.isChecked() for c in self.chk_x.values()):
             parts.insert(2 if len(parts) >= 2 else len(parts), t("s_extra"))
+        sm = self.cmb_smart.currentData() if hasattr(self, "cmb_smart") else "off"
+        if sm in ("on", "preview"):
+            parts.append(t("s_smart" if sm == "on" else "s_smart_preview"))
         self.g_opts.setTitle(t("grp_options") + (": " + ", ".join(parts) if parts else ""))
 
     def _results_tab(self):
@@ -353,7 +360,12 @@ class Panel(QDockWidget):
         self.lbl_x.setText(t("x_title"))
         for g, c in self.chk_x.items():
             c.setText(t("x_" + g)); c.setToolTip(self._tip("tipx_" + g))
-        self.chk_offline.setText(t("opt_offline")); self._opts_title()
+        self.chk_offline.setText(t("opt_offline"))
+        self.lbl_smart.setText(t("opt_smart"))
+        for i, k in enumerate(("smart_off", "smart_preview", "smart_on")):
+            self.cmb_smart.setItemText(i, t(k))
+        self.lbl_smart.setToolTip(self._tip("tip_smart")); self.cmb_smart.setToolTip(self._tip("tip_smart"))
+        self._opts_title()
         self.cmb_season.blockSignals(True); self.cmb_season.setItemText(0, t("season_winter")); self.cmb_season.setItemText(1, t("season_summer")); self.cmb_season.blockSignals(False)
         self.chk_jan.setText(t("use_jan_summer") if self.cmb_season.currentData() == "summer" else t("use_jan"))
         self.g_farms.setTitle(t("grp_farms")); self.lbl_farms_hint.setText(t("farms_hint")); self.lbl_farm_layer.setText(t("farms_layer"))
@@ -643,7 +655,7 @@ class Panel(QDockWidget):
         if self.de_end.date() <= self.de_start.date():
             raise ValueError(t("bad_dates"))
         summer = self.cmb_season.currentData() == "summer"
-        spec = {"season": "summer" if summer else "winter", "quick": self.chk_quick.isChecked(), "truecolor": self.chk_tc.isChecked(), "extra_groups": [g for g, c in self.chk_x.items() if c.isChecked()], "offline": self.chk_offline.isChecked(), "kind": k, "start": self.de_start.date().toString("yyyy-MM-dd"), "end": self.de_end.date().toString("yyyy-MM-dd"), "jan": summer or self.chk_jan.isChecked(),
+        spec = {"season": "summer" if summer else "winter", "quick": self.chk_quick.isChecked(), "truecolor": self.chk_tc.isChecked(), "extra_groups": [g for g, c in self.chk_x.items() if c.isChecked()], "offline": self.chk_offline.isChecked(), "smart": self.cmb_smart.currentData(), "kind": k, "start": self.de_start.date().toString("yyyy-MM-dd"), "end": self.de_end.date().toString("yyyy-MM-dd"), "jan": summer or self.chk_jan.isChecked(),
                 "cache_dir": self.ed_cache.text().strip(), "results_dir": self.ed_res.text().strip()}
         if k == "layer":
             lyr = self.cmb_layer.currentLayer()
@@ -743,6 +755,12 @@ class Panel(QDockWidget):
             L.append(t("plan_est" if p["n_missing"] else "plan_est_x", i1=e["images"][0], i2=e["images"][1], m1=f"{e['mb'][0]:,}", m2=f"{e['mb'][1]:,}", gb=gb, min=e["minutes"]))
         else:
             L.append(t("plan_nothing", m=max(2, p["n_blocks"])))
+        sm = p.get("smart")
+        if sm:
+            L.append(t("plan_smart", prot=sm["n_protected"], kept=sm["n_scan_kept"], skipped=sm["n_skipped"], verb=t("plan_smart_skipped" if sm["mode"] == "on" else "plan_smart_would"),
+                       toscan=sm["n_to_scan"], min=max(1, round(sm["n_to_scan"] * 0.25))))
+            for x in sm["skipped"]:
+                L.append(t("plan_smart_item", block=x["block"], why=t("why_" + x["reason"])))
         if p.get("n_truecolor_missing"):
             L.append(t("plan_tc", n=p["n_truecolor_missing"]))
         if p.get("n_extra_missing"):
@@ -760,7 +778,7 @@ class Panel(QDockWidget):
         self.job = Job(self)
         self.job.progress.connect(self._event); self.job.log.connect(self.log.appendPlainText); self.job.done.connect(self._finished)
         self.job.start(["run", "--config", cfg, "--json-lines", "--lang", lang()])
-        self._last_error = None; self._finished_dir = None
+        self._last_error = None; self._finished_dir = None; self._smart_preview = None
 
     def stop(self):
         if self.job:
@@ -773,6 +791,17 @@ class Panel(QDockWidget):
             self.bar.setRange(0, self.n_total)
             self._status(lambda: self._plan_text(e))
             self.log.appendPlainText(self._plan_text(e))
+        elif ev == "prescan_start":
+            self.n_total = max(1, int(e["n"])); self.n_done = 0; self.bar.setRange(0, self.n_total)
+            self.log.appendPlainText(f"pre-scan of {e['n']} block(s), about {e['minutes']} minutes (small reads, no full download)")
+        elif ev == "prescan_block":
+            self.n_done += 1; self.bar.setValue(min(self.n_done, self.n_total))
+            self._now(lambda: t("now_prescan", n=e.get("n"), of=e.get("of")))
+            self.log.appendPlainText(f"[pre-scan {e.get('n')}/{e.get('of')}] {e.get('block')}: " + (f"error, the block is kept ({e.get('error')})" if e.get("error") else f"{e.get('status')}, compact green cells {e.get('c22')}"))
+        elif ev == "smart":
+            self.log.appendPlainText(f"smart skipping: {e.get('n_skipped')} skipped, {e.get('n_protected')} protected, {e.get('n_scan_kept')} kept by the scan")
+        elif ev == "smart_preview":
+            self._smart_preview = e
         elif ev == "block_start":
             self._now(lambda: t("now_block", n=e.get("n"), of=e.get("of")))
         elif ev == "block_done":
@@ -813,6 +842,12 @@ class Panel(QDockWidget):
             self._status(lambda: t("finished")); self._now(None)
             self.refresh_runs(select=os.path.basename(self._finished_dir))
             self.load_selected(); self.tabs.setCurrentIndex(1)
+        elif code == 0 and getattr(self, "_smart_preview", None):          # 'show only': the list is the result, nothing else was made
+            e = self._smart_preview
+            self.bar.setRange(0, 1); self.bar.setValue(1); self._now(None)
+            msg = t("smart_preview_done", skipped=e.get("n_skipped"), n=e.get("n_blocks"), prot=e.get("n_protected"), kept=e.get("n_scan_kept"))
+            self._status(lambda: msg)
+            results.load_decisions(e.get("layer", ""), self.iface)
         else:
             self.bar.setRange(0, 1); self.bar.setValue(0)
             self._now(None)

@@ -6,6 +6,7 @@ PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(PLUGIN_DIR, "data")
 WHEELS_DIR = os.path.join(PLUGIN_DIR, "wheels")
 ADMIN_GPKG = os.path.join(DATA_DIR, "anbar_admin.gpkg")
+RIVER_GPKG = os.path.join(DATA_DIR, "euphrates_river.gpkg")      # OpenStreetMap (ODbL), see data/NOTICE_river.txt: blocks near it are always kept by the smart skipping
 ADMIN_LAYERS = {"nahia": ("nahiya_adm3", "adm3_name"), "qadaa": ("qadaa_adm2", "adm2_name")}
 
 

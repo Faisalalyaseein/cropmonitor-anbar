@@ -1,0 +1,3 @@
+euphrates_river.gpkg: the Euphrates line, cut to Anbar plus 60 km and simplified to 100 m, from OpenStreetMap.
+(c) OpenStreetMap contributors, Open Database Licence (ODbL) 1.0, https://www.openstreetmap.org/copyright
+Used only to keep the blocks near the river when "Skip empty blocks" is on.
