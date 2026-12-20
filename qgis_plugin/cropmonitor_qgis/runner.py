@@ -101,6 +101,10 @@ class Job(QObject):
         self.proc = QProcess(self)
         env = clean_env(); env.insert("PYTHONUNBUFFERED", "1")
         self.proc.setProcessEnvironment(env)
+        try:
+            os.makedirs(paths.app_dir(), exist_ok=True)
+        except OSError:
+            pass
         self.proc.setWorkingDirectory(paths.app_dir())
         hide_console(self.proc)
         self.proc.readyReadStandardOutput.connect(self._out)

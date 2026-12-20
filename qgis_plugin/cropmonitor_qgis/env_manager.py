@@ -250,8 +250,12 @@ class Installer(QObject):
 
     # -- run
     def start(self):
-        with open(self.log_path, "w", encoding="utf-8") as f:
-            f.write(time.strftime("%Y-%m-%d %H:%M:%S") + "  CropMonitor install\n")
+        try:                                           # a fresh computer has no CropMonitor folder yet: make it before the log is opened
+            os.makedirs(os.path.dirname(self.log_path), exist_ok=True)
+            with open(self.log_path, "w", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S") + "  CropMonitor install\n")
+        except OSError:
+            pass                                       # the log is a help, not a need; preflight below reports a folder that cannot be written
         problems = preflight()
         if problems:
             from .i18n import t

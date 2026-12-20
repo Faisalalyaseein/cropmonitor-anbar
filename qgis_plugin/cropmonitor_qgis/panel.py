@@ -530,7 +530,11 @@ class Panel(QDockWidget):
         self.installer.log.connect(self.log.appendPlainText)
         self.installer.finished.connect(self._installed)
         self.installer.failed_hint.connect(lambda key: self.log.appendPlainText(t(key)))
-        self.installer.start()
+        try:
+            self.installer.start()
+        except Exception as e:                         # never leave the bar spinning with no word: say what happened and let the user try again
+            self.log.appendPlainText(f"{type(e).__name__}: {e}")
+            self._installed(False)
 
     def _installed(self, ok):
         self.bar.setRange(0, 100); self.bar.setValue(100 if ok else 0)
