@@ -3,12 +3,13 @@ import datetime as dt
 import json
 import os
 import sys
+import tempfile
 
 from qgis.core import Qgis, QgsMapLayerProxyModel, QgsProject, QgsSettings, QgsVectorLayer
 from qgis.gui import QgsFieldComboBox, QgsMapLayerComboBox
-from qgis.PyQt.QtCore import QDate, QSize, Qt, QUrl, pyqtSignal
-from qgis.PyQt.QtGui import QDesktopServices
-from qgis.PyQt.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateEdit, QDockWidget, QFileDialog, QFrame, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+from qgis.PyQt.QtCore import QDate, QSize, Qt, QTimer, QUrl, pyqtSignal
+from qgis.PyQt.QtGui import QDesktopServices, QGuiApplication
+from qgis.PyQt.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateEdit, QDialog, QDockWidget, QFileDialog, QFrame, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
                                  QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QStackedWidget, QTabWidget,
                                  QTextBrowser, QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 
@@ -164,8 +165,14 @@ class Panel(QDockWidget):
         self.cmb_lang.addItem("English", "en"); self.cmb_lang.addItem("العربية", "ar")
         self.cmb_lang.currentIndexChanged.connect(self._lang_changed)
         self.btn_env = QPushButton(); self.btn_env.clicked.connect(self.install)
-        top.addWidget(self.lbl_lang); top.addWidget(self.cmb_lang, 1); top.addWidget(self.btn_env); lay.addLayout(top)
+        self.btn_diag = QPushButton(); self.btn_diag.clicked.connect(self.diagnose)
+        top.addWidget(self.lbl_lang); top.addWidget(self.cmb_lang, 1); top.addWidget(self.btn_env); top.addWidget(self.btn_diag); lay.addLayout(top)
         self.lbl_env = QLabel(); self.lbl_env.setStyleSheet("color:gray;"); self.lbl_env.setWordWrap(True); lay.addWidget(self.lbl_env)
+        row = QHBoxLayout(); self.lbl_inst = QLabel(); self.lbl_inst.setWordWrap(True); self.lbl_inst.setVisible(False)
+        self.btn_inst_cancel = QPushButton(); self.btn_inst_cancel.setVisible(False); self.btn_inst_cancel.clicked.connect(self._cancel_install)
+        row.addWidget(self.lbl_inst, 1); row.addWidget(self.btn_inst_cancel); lay.addLayout(row)
+        self.lbl_stall = QLabel(); self.lbl_stall.setWordWrap(True); self.lbl_stall.setStyleSheet("color:#B45309;"); self.lbl_stall.setVisible(False); lay.addWidget(self.lbl_stall)
+        self._offered = False; self._inst_stage = ("", "")
         self.tabs = QTabWidget(); lay.addWidget(self.tabs, 1)
         self._pages = [self._run_tab(), self._results_tab(), self._help_tab()]
         for pg in self._pages:
@@ -328,6 +335,9 @@ class Panel(QDockWidget):
         ar = lang() == "ar"
         self.setWindowTitle(t("title"))
         self.lbl_lang.setText(t("language"))
+        self.btn_diag.setText(t("diag_btn")); self.btn_diag.setToolTip(self._tip("tip_diag")); self.btn_inst_cancel.setText(t("inst_cancel"))
+        if getattr(self, "installer", None) is not None and self.lbl_inst.isVisible():
+            self._show_stage(*self._inst_stage)
         self.cmb_lang.blockSignals(True); self.cmb_lang.setCurrentIndex(LANGS.index(lang())); self.cmb_lang.blockSignals(False)
         for i, k in enumerate(("tab_run", "tab_results", "tab_help")):
             self.tabs.setTabText(i, t(k))
@@ -415,6 +425,8 @@ class Panel(QDockWidget):
     def showEvent(self, e):
         super().showEvent(e)
         self.refresh_today()
+        if not self._offered:
+            QTimer.singleShot(1500, self.offer_install)       # after the panel is on screen, so the question does not hide behind it
 
     def _update_hint(self):
         """The season hint, plus a note when the season is still running (images exist only up to today)."""
@@ -525,10 +537,13 @@ class Panel(QDockWidget):
 
     def install(self):
         self.log.appendPlainText(t("env_installing"))
-        self.btn_env.setEnabled(False); self.bar.setRange(0, 0); self._status(lambda: t("env_installing"))
+        self.btn_env.setEnabled(False); self.bar.setRange(0, 100); self.bar.setValue(0); self._status(lambda: t("env_installing"))
+        self.lbl_stall.setVisible(False); self.btn_inst_cancel.setVisible(True); self.btn_inst_cancel.setEnabled(True)
         self.installer = env_manager.Installer(self)
         self.installer.log.connect(self.log.appendPlainText)
         self.installer.finished.connect(self._installed)
+        self.installer.progress.connect(self._inst_progress)
+        self.installer.stalled.connect(self._inst_stalled)
         self.installer.failed_hint.connect(lambda key: self.log.appendPlainText(t(key)))
         try:
             self.installer.start()
@@ -536,10 +551,90 @@ class Panel(QDockWidget):
             self.log.appendPlainText(f"{type(e).__name__}: {e}")
             self._installed(False)
 
+    def _show_stage(self, stage, detail):
+        self._inst_stage = (stage, detail)
+        self.lbl_inst.setText(t("inst_s_" + stage, d=detail) if ("inst_s_" + stage) in TEXT else stage)
+        self.lbl_inst.setVisible(True)
+
+    def _inst_progress(self, pct, stage, detail):
+        self.bar.setValue(pct)
+        self._show_stage(stage, detail)
+
+    def _inst_stalled(self, secs):
+        if secs <= 0:
+            self.lbl_stall.setVisible(False)
+        else:
+            self.lbl_stall.setText(t("inst_stalled", m=max(secs // 60, 1))); self.lbl_stall.setVisible(True)
+
+    def _cancel_install(self):
+        inst = getattr(self, "installer", None)
+        if inst is not None:
+            self.btn_inst_cancel.setEnabled(False)
+            inst.cancel()
+
     def _installed(self, ok):
+        cancelled = bool(getattr(getattr(self, "installer", None), "was_cancelled", False))
         self.bar.setRange(0, 100); self.bar.setValue(100 if ok else 0)
-        self._status(lambda: t("env_done") if ok else t("env_failed"))
+        self._status(lambda: t("env_done") if ok else (t("env_cancelled") if cancelled else t("env_failed")))
+        self.lbl_inst.setVisible(False); self.lbl_stall.setVisible(False); self.btn_inst_cancel.setVisible(False)
         self.refresh_env()
+
+    # ------------------------------------------------------------ ask before the download, and "check this computer"
+    def offer_install(self):
+        """Once per QGIS session, when the components are missing or older than the plugin: say what will be downloaded and ask. Never installs by itself."""
+        if self._offered or getattr(self, "_env_old", False) or getattr(self, "env_ok", True) or os.environ.get("CROPMONITOR_NO_PROMPT"):
+            return
+        self._offered = True
+        problems = env_manager.preflight()
+        box = QMessageBox(self); box.setWindowTitle(t("offer_title")); box.setIcon(QMessageBox.Icon.Information)
+        if problems:
+            box.setText(t("offer_blocked") + "\n\n" + "\n".join(t(k, **kw) for k, kw in problems))
+            box.setStandardButtons(QMessageBox.StandardButton.Ok); box.exec()
+            return
+        if getattr(self, "_env_stale", False):
+            box.setText(t("offer_update", v=self._env_v, b=self._env_b))
+        else:
+            box.setText(t("offer_text", p=paths.app_dir()))
+        yes = box.addButton(t("offer_yes"), QMessageBox.ButtonRole.AcceptRole); box.addButton(t("offer_later"), QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is yes:
+            self.install()
+
+    def diagnose(self):
+        """Opens a window with the check of this computer; the checks run in a thread and the result can be copied."""
+        dlg = QDialog(self); dlg.setWindowTitle(t("diag_title")); dlg.resize(560, 420)
+        lay = QVBoxLayout(dlg)
+        box = QPlainTextEdit(); box.setReadOnly(True); box.setPlainText(t("diag_wait")); lay.addWidget(box)
+        note = QLabel(""); note.setWordWrap(True); lay.addWidget(note)
+        row = QHBoxLayout(); b_copy = QPushButton(t("diag_copy")); b_copy.setEnabled(False); b_close = QPushButton(t("diag_close"))
+        row.addWidget(b_copy); row.addStretch(1); row.addWidget(b_close); lay.addLayout(row)
+        b_close.clicked.connect(dlg.accept)
+        self._diag_text = ""
+        self._diag_box, self._diag_copy, self._diag_note = box, b_copy, note
+        b_copy.clicked.connect(self._diag_do_copy)
+        self._diag = env_manager.Diagnostics(self)
+        self._diag.done.connect(self._diag_done)           # a bound method of a widget: the result comes back on the main thread
+        self._diag.start()
+        dlg.exec()
+
+    def _diag_done(self, rows, text):
+        mark = {"ok": "[OK]  ", "warn": "[!]   ", "fail": "[FAIL]", "info": "[ ]   "}
+        self._diag_text = text
+        try:
+            self._diag_box.setPlainText("\n".join(f"{mark[st]} {t(key)}: {detail}" for st, key, detail in rows))
+            self._diag_copy.setEnabled(True)
+        except RuntimeError:
+            pass                                           # the window was closed before the check ended
+
+    def _diag_do_copy(self):
+        QGuiApplication.clipboard().setText(self._diag_text)
+        where = os.path.join(tempfile.gettempdir(), "CropMonitor_check.txt")          # a second way out if the clipboard does not work on this computer
+        try:
+            with open(where, "w", encoding="utf-8") as f:
+                f.write(self._diag_text)
+        except OSError:
+            where = "-"
+        self._diag_note.setText(t("diag_copied", p=where))
 
     # ------------------------------------------------------------ run
     def _spec(self):
