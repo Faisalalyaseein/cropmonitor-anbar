@@ -22,6 +22,14 @@ with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
         for f in fs:
             full = os.path.join(d, f)
             z.write(full, os.path.join("cropmonitor_qgis", os.path.relpath(full, plug)))
+    # the web dashboard travels inside the plugin (code and its local page only: no tests, no data)
+    dash = os.path.join(root, "dashboard")
+    for d, dirs, fs in os.walk(dash):
+        dirs[:] = [x for x in dirs if x not in ("__pycache__", "tests")]
+        for f in fs:
+            if not f.endswith((".md", ".pyc")):
+                full = os.path.join(d, f)
+                z.write(full, os.path.join("cropmonitor_qgis", "dashboard_app", "dashboard", os.path.relpath(full, dash)))
 shutil.copy2(os.path.join(root, "release", "wheels", wh[-1]), os.path.join(out, wh[-1]))
 shutil.copy2(os.path.join(root, "Anbar_admin.gpkg"), os.path.join(out, "Anbar_admin_boundaries.gpkg"))
 print("built", zp, os.path.getsize(zp) // 1024, "KB")

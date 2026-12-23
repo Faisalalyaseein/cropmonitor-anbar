@@ -1,0 +1,24 @@
+{
+  "results_dir": "~/Documents/CropMonitor/results",
+  "data_dir": "~/Documents/CropMonitor/dashboard",
+  "contracts": {
+    "path": "../db/agricontract_monitor.gpkg",
+    "layer": "core_contracts",
+    "fields": {
+      "id": "unit_uuid",
+      "sector_no": "sector_no",
+      "sector_name": "sector_name",
+      "parcel_no": "parcel_no",
+      "declared_dunum": "area_declared_dunum",
+      "holder": ""
+    }
+  },
+  "admin": "../qgis_plugin/cropmonitor_qgis/data/anbar_admin.gpkg",
+  "river": "../qgis_plugin/cropmonitor_qgis/data/euphrates_river.gpkg",
+  "runs": [],
+  "port": 8765,
+  "login": false,
+  "min_field_ha": 1.0,
+  "crops": ["حنطة", "شعير", "برسيم وجت", "خضروات", "أخرى"],
+  "pivot_sizes": [50, 60, 80, 100, 120]
+}

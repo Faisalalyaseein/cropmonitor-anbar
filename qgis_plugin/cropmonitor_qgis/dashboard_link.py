@@ -1,0 +1,324 @@
+"""The two dashboard buttons of the Results tab: open the web dashboard, and load the corrected layer it made.
+
+The dashboard runs as its own process in the plugin's private Python environment, on this computer only. Its data is in
+Documents/CropMonitor/dashboard, so it stays when the plugin is updated.
+"""
+import datetime as dt
+import glob
+import json
+import os
+import urllib.request
+
+from qgis.core import (Qgis, QgsCategorizedSymbolRenderer, QgsFillSymbol, QgsProject, QgsRendererCategory,
+                       QgsSettings, QgsSingleSymbolRenderer, QgsVectorLayer)
+from qgis.PyQt.QtCore import QObject, QProcess, QUrl
+from qgis.PyQt.QtGui import QDesktopServices
+from qgis.PyQt.QtWidgets import QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QLabel, QLineEdit, QMessageBox, QVBoxLayout
+
+from . import paths
+from .env_manager import clean_env, hide_console
+from .i18n import t
+
+YES = QMessageBox.StandardButton.Yes
+
+
+def code_root() -> str:
+    """The folder that holds the `dashboard` package: inside the installed plugin, or the project folder when run from source."""
+    for root in (os.path.join(paths.PLUGIN_DIR, "dashboard_app"), os.path.dirname(os.path.dirname(paths.PLUGIN_DIR))):
+        if os.path.isfile(os.path.join(root, "dashboard", "dashboard.json")):
+            return root
+    return ""
+
+
+def data_dir() -> str:
+    return os.path.join(os.path.dirname(paths.default_results()), "dashboard")
+
+
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def write_config(results_dir: str, contracts: str = "") -> dict:
+    """This computer's settings file for the dashboard. Choices already in it are kept; the folders are kept current."""
+    path = os.path.join(data_dir(), "dashboard.json")
+    template = _read_json(os.path.join(code_root(), "dashboard", "dashboard.json"))
+    old = _read_json(path)
+    cfg = dict(template, **old)
+    cfg.update(results_dir=results_dir, data_dir=data_dir(), admin=paths.ADMIN_GPKG, river=paths.RIVER_GPKG)
+    spec = dict(cfg.get("contracts") or {})
+    if not old:                               # first time: the template's path only means something in the project folder
+        beside = os.path.normpath(os.path.join(code_root(), "dashboard", spec.get("path", "")))
+        spec["path"] = beside if os.path.isfile(beside) else ""
+    if contracts:
+        spec["path"] = contracts
+    cfg["contracts"] = spec
+    os.makedirs(data_dir(), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    return dict(cfg, _path=path)
+
+
+def is_stale(results_dir: str) -> bool:
+    """True when a run finished after the dashboard data was prepared."""
+    manifest = os.path.join(data_dir(), "manifest.json")
+    if not os.path.isfile(manifest):
+        return True
+    made = os.path.getmtime(manifest)
+    return any(os.path.getmtime(f) > made for f in glob.glob(os.path.join(results_dir, "*", "run_summary.json")))
+
+
+def server_answers(port: int) -> bool:
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))         # never through a proxy
+        with opener.open(f"http://127.0.0.1:{port}/api/me", timeout=3) as r:
+            return "setup" in json.load(r)
+    except Exception:
+        return False
+
+
+class AccountDialog(QDialog):
+    """The first account. The password goes to the dashboard through standard input, not on the command line."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(t("dash_account_title"))
+        lay = QVBoxLayout(self)
+        note = QLabel(t("dash_account_note")); note.setWordWrap(True); lay.addWidget(note)
+        form = QFormLayout()
+        self.name, self.password, self.again = QLineEdit(), QLineEdit(), QLineEdit()
+        for w in (self.password, self.again):
+            w.setEchoMode(QLineEdit.EchoMode.Password)
+        form.addRow(t("dash_user"), self.name); form.addRow(t("dash_password"), self.password); form.addRow(t("dash_password2"), self.again)
+        lay.addLayout(form)
+        box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        box.accepted.connect(self.accept); box.rejected.connect(self.reject); lay.addWidget(box)
+
+
+class DashboardLink(QObject):
+    def __init__(self, panel):
+        super().__init__(panel)
+        self.panel = panel
+        self.server = None          # the dashboard process this QGIS started
+        self.job = None             # a short step (prepare, account, export)
+        self.tail = ""
+
+    # ---------- helpers ----------
+    def _process(self):
+        p = QProcess(self)
+        env = clean_env(); env.insert("PYTHONUNBUFFERED", "1")
+        p.setProcessEnvironment(env)
+        p.setWorkingDirectory(code_root())
+        p.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        hide_console(p)
+        return p
+
+    def _step(self, args, done, stdin: str = None):
+        """Runs `python -m ...` without freezing QGIS, then calls done(exit code, output)."""
+        p, out = self._process(), []
+        p.readyReadStandardOutput.connect(lambda: out.append(bytes(p.readAllStandardOutput()).decode("utf-8", "replace")))
+
+        def finished(code, *_):
+            self.job = None
+            self._busy(False)
+            out.append(bytes(p.readAllStandardOutput()).decode("utf-8", "replace"))
+            done(code, "".join(out))
+        p.finished.connect(finished)
+        self.job = p
+        self._busy(True)
+        p.start(paths.env_python(), ["-m"] + args)
+        if stdin is not None:
+            p.write(stdin.encode("utf-8"))
+            p.closeWriteChannel()
+
+    def _busy(self, on):
+        self.panel.btn_dash.setEnabled(not on)
+        self.panel.btn_dash_load.setEnabled(not on)
+
+    def _say(self, key, **kw):
+        self.panel.lbl_dash.setText(t(key, **kw))
+        self.panel.lbl_dash.setVisible(True)
+
+    def _fail(self, key, text=""):
+        self._say(key)
+        lines = [x for x in text.strip().splitlines() if x.strip()]
+        QMessageBox.warning(self.panel, t("title"), t(key) + ("\n\n" + "\n".join(lines[-6:]) if lines else ""))
+
+    def _ready(self) -> bool:
+        if not getattr(self.panel, "_env_v", None):        # the libraries are needed, not the newest engine
+            QMessageBox.information(self.panel, t("title"), t("merge_need_env"))
+        elif not code_root():
+            QMessageBox.warning(self.panel, t("title"), t("dash_missing"))
+        else:
+            return self.job is None
+        return False
+
+    def _results_dir(self) -> str:
+        return self.panel.ed_res.text().strip() or paths.default_results()
+
+    # ---------- open ----------
+    def open(self):
+        if not self._ready():
+            return
+        results = self._results_dir()
+        cfg = write_config(results)
+        stale = is_stale(results)
+        have = os.path.isfile(os.path.join(data_dir(), "manifest.json"))
+        if have and stale:
+            stale = QMessageBox.question(self.panel, t("title"), t("dash_update_q")) == YES
+        if stale:
+            self._prepare(cfg)
+        else:
+            self._account(cfg)
+
+    def _prepare(self, cfg):
+        contracts = cfg["contracts"].get("path", "")
+        if not os.path.isfile(contracts):
+            QMessageBox.information(self.panel, t("title"), t("dash_pick_contracts"))
+            start = QgsSettings().value("cropmonitor/contracts_dir", "")
+            contracts, _ = QFileDialog.getOpenFileName(self.panel, t("dash_pick_title"), start, "GeoPackage (*.gpkg)")
+            if not contracts:
+                return
+            QgsSettings().setValue("cropmonitor/contracts_dir", os.path.dirname(contracts))
+            cfg = write_config(self._results_dir(), contracts)
+        self.stop()                   # the server reads the prepared files when it starts, so it is started again after
+        self._say("dash_preparing")
+
+        def done(code, out):
+            if code != 0:
+                self._fail("dash_prepare_failed", out)
+                return
+            self._account(cfg)
+        self._step(["dashboard.prepare", cfg["_path"]], done)
+
+    def _account(self, cfg):
+        """With sign-in on, nobody can sign in to a new dashboard: make the first account here."""
+        if not cfg.get("login"):
+            self._serve(cfg)
+            return
+        def listed(code, out):
+            if code != 0:
+                self._fail("dash_start_failed", out)
+            elif "No accounts yet." not in out:
+                self._serve(cfg)
+            else:
+                self._make_account(cfg)
+        self._step(["dashboard.users", "list", "--config", cfg["_path"]], listed)
+
+    def _make_account(self, cfg):
+        d = AccountDialog(self.panel)
+        while d.exec() == QDialog.DialogCode.Accepted:
+            if d.password.text() != d.again.text():
+                QMessageBox.warning(self.panel, t("title"), t("dash_password_differ"))
+                continue
+
+            def made(code, out):
+                if code != 0:
+                    self._fail("dash_account_failed", out)
+                    return
+                self._serve(cfg)
+            self._step(["dashboard.users", "create-superadmin", d.name.text().strip() or "-", "--password-stdin",
+                        "--config", cfg["_path"]], made, stdin=d.password.text() + "\n")
+            return
+
+    def _serve(self, cfg):
+        port = int(cfg.get("port", 8765))
+        if server_answers(port):
+            QDesktopServices.openUrl(QUrl(f"http://127.0.0.1:{port}/"))
+            self._say("dash_opened", port=port)
+            return
+        self.tail = ""
+        p = self._process()
+
+        def read():
+            self.tail = (self.tail + bytes(p.readAllStandardOutput()).decode("utf-8", "replace"))[-4000:]
+            if "dashboard: http" in self.tail:
+                self._say("dash_opened", port=port)
+
+        def finished(*_):
+            if self.server is p:              # it stopped by itself (stop() clears this first)
+                self.server = None
+                self._fail("dash_start_failed", self.tail)
+        p.readyReadStandardOutput.connect(read)
+        p.finished.connect(finished)
+        self.server = p
+        self._say("dash_starting")
+        p.start(paths.env_python(), ["-m", "dashboard.server", "--config", cfg["_path"]])      # it opens the browser itself
+
+    def stop(self):
+        """Stops the dashboard this QGIS started (when QGIS closes, or before the data is prepared again)."""
+        p, self.server = self.server, None
+        if p is not None and p.state() != QProcess.ProcessState.NotRunning:
+            p.kill()
+            p.waitForFinished(3000)
+
+    # ---------- the corrected layer ----------
+    def load(self):
+        if not self._ready():
+            return
+        if not os.path.isfile(os.path.join(data_dir(), "manifest.json")):
+            QMessageBox.information(self.panel, t("title"), t("dash_no_data"))
+            return
+        cfg = write_config(self._results_dir())
+        stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+        out = os.path.join(data_dir(), "exports", f"corrected_{stamp}.gpkg")       # a new file each time: nothing is overwritten
+        self._say("dash_exporting")
+
+        def done(code, text):
+            if code != 0 or not os.path.isfile(out):
+                self._fail("dash_export_failed", text)
+                return
+            load_corrected(out, self.panel.iface)
+            self._say("dash_loaded", p=out)
+        self._step(["dashboard.export", "--config", cfg["_path"], "--out", out], done)
+
+
+# ---------- styles ----------
+CLASS_COLOURS = {"محور مؤكد (آلي)": "#1B7F3B", "محور (مدخل)": "#1565C0", "محور محتمل (آلي)": "#5DB85C", "خضرة أخرى (آلي)": "#B7DD6B",
+                 "طحالب على الماء (آلي)": "#4F9BD9", "خضرة حضرية (آلي)": "#9AA0A6",
+                 "حنطة": "#E6A800", "شعير": "#F2D16B", "برسيم وجت": "#00897B", "خضروات": "#D84315", "أخرى": "#8D6E63",
+                 "بستان / أشجار": "#33691E", "قصب / بردي": "#80CBC4", "أدغال / نبت طبيعي": "#AED581", "بور / محروثة": "#BCAAA4",
+                 "أرض جرداء": "#D7CCC8", "ماء": "#1E88E5", "مبانٍ": "#616161", "كشف خاطئ": "#E53935"}
+
+
+def _symbol(fill, outline="#3a3a3a", width=0.1):
+    return QgsFillSymbol.createSimple({"color": fill, "outline_color": outline, "outline_width": str(width)})
+
+
+def load_corrected(path, iface):
+    """The file as a group at the top of the layer tree, styled, with the terms of use in each layer's metadata."""
+    about = QgsVectorLayer(f"{path}|layername=about", t("dash_lyr_about"), "ogr")
+    values = {f["key"]: f["value"] for f in about.getFeatures()} if about.isValid() else {}
+    terms = values.get("terms_of_use", "")
+    group = QgsProject.instance().layerTreeRoot().insertGroup(0, t("dash_group", d=os.path.basename(path)[10:-5]))
+    seasons = sorted({(int(f["year"]), str(f["season"])) for f in QgsVectorLayer(f"{path}|layername=fields", "f", "ogr").getFeatures()},
+                     reverse=True) or [(0, "")]
+    plan = [(year, season, i == 0, name, title) for i, (year, season) in enumerate(seasons)
+            for name, title in (("contracts", "dash_lyr_contracts"), ("fields", "dash_lyr_fields"))]
+    for year, season, newest, name, title in plan + [(0, "", True, "about", "dash_lyr_about")]:
+        label = t(title) + (f" · {t('dash_' + season)} {year}" if season else "")
+        layer = QgsVectorLayer(f"{path}|layername={name}", label, "ogr")
+        if not layer.isValid():
+            continue
+        if season:
+            layer.setSubsetString(f"\"year\" = {year} AND \"season\" = '{'summer' if season == 'summer' else 'winter'}'")
+        if name == "fields":
+            present = sorted({str(f["map_class"]) for f in layer.getFeatures()})
+            layer.setRenderer(QgsCategorizedSymbolRenderer("map_class", [
+                QgsRendererCategory(v, _symbol(CLASS_COLOURS.get(v, "#B39DDB")), v) for v in present]))
+        elif name == "contracts":
+            layer.setRenderer(QgsSingleSymbolRenderer(_symbol("0,0,0,0", "#C62828", 0.3)))
+        metadata = layer.metadata()
+        metadata.setTitle(label)
+        metadata.setRights([terms])
+        metadata.setAbstract(values.get("title", ""))
+        layer.setMetadata(metadata)
+        QgsProject.instance().addMapLayer(layer, False)
+        node = group.addLayer(layer)
+        node.setItemVisibilityChecked(newest)             # older seasons are loaded switched off
+    fields = [n.layer() for n in group.findLayers() if n.layer() and "layername=fields" in n.layer().source() and n.isVisible()]
+    if fields and iface is not None:
+        iface.setActiveLayer(fields[0])
+    iface and iface.messageBar().pushMessage(t("title"), t("dash_terms_short"), Qgis.MessageLevel.Info, 10)

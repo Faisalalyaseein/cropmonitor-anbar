@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>الواقع الزراعي في الأنبار</title>
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="app.css">
+<link rel="icon" href="data:,">
+</head>
+<body>
+<header>
+ <div class="logos"><img src="img/logo-gizdz.png" alt="GIZ"><img src="img/logo-anbar.png" alt="محافظة الأنبار"><img src="img/logo-agri.png" alt="مديرية زراعة الأنبار"></div>
+ <div><h1 id="title">الواقع الزراعي في الأنبار</h1><div class="sub" id="sub">المساحات المزروعة من صور الأقمار الصناعية</div></div>
+ <nav><button id="nav-stats">الإحصائيات</button><button id="nav-map" class="on">الخارطة</button><button id="nav-users" hidden>المستخدمين</button></nav>
+ <span class="sp"></span>
+ <select id="year" aria-label="السنة"></select>
+ <select id="season" aria-label="الموسم"><option value="winter">الموسم الشتوي</option><option value="summer">الموسم الصيفي</option></select>
+ <span class="who" hidden><button id="me" aria-haspopup="true"></button>
+  <span id="me-menu" hidden><span id="me-role" class="note"></span><a href="login.html#password">تغيير كلمة السر</a><button id="signout">خروج</button></span></span>
+</header>
+<div id="filters">
+ <label>القضاء<select id="f-qadaa"></select></label>
+ <label>الناحية<select id="f-nahia"></select></label>
+ <label>المقاطعة<select id="f-sec"></select></label>
+ <label>العقود<select id="f-in"><option value="">الكل</option><option value="in">داخل العقود</option><option value="out">خارج العقود</option><option value="mostly">حقول أغلبها خارج العقود</option></select></label>
+ <label>حالة العقد<select id="f-st"><option value="">الكل</option><option value="planted">مزروع</option><option value="partial">جزئياً</option><option value="not_planted">غير مزروع</option></select></label>
+ <label>نوع الري<select id="f-irr"></select></label>
+ <label>المحصول / الصنف<select id="f-crop"></select></label>
+ <label>النمط<select id="f-k"><option value="">الكل</option><option value="pivot">محور</option><option value="probable">محور محتمل</option><option value="field">خضرة أخرى</option><option value="other">طحالب وخضرة حضرية</option></select></label>
+ <label>اليقين<select id="f-c"><option value="">الكل</option><option value="review">تحتاج مراجعة</option><option value="auto">مقبول آلياً</option><option value="done">مراجَع يدوياً</option></select></label>
+ <label class="inline" title="تخص صفحة الإحصائيات"><input type="checkbox" id="f-view"> المعروض بالخارطة فقط</label>
+ <button id="preset" title="المرشات تبين بعد ما أحد يصنفها">محاور ومرشات خارج العقود</button>
+ <button id="clear">مسح الفلاتر</button>
+ <span class="sp"></span>
+ <span class="sample" id="sample" hidden>أسماء أصحاب العقود تجريبية</span>
+</div>
+<section id="stats" hidden></section>
+<section id="users" hidden></section>
+<main id="page">
+ <aside id="side">
+  <div class="tabs"><button class="on" data-tab="layers">الطبقات</button><button data-tab="review">للمراجعة (<span id="nrev">0</span>)</button></div>
+  <div class="tb" id="t-review" hidden></div>
+  <div class="tb" id="t-layers">
+   <span class="f">الخلفية</span>
+   <label><input type="radio" name="base" value="sat" checked> صورة جوية (إنترنت)</label>
+   <label><input type="radio" name="base" value="street"> خريطة طرق (إنترنت)</label>
+   <label><input type="radio" name="base" value="none"> بدون خلفية</label>
+   <span class="f">الطبقات</span>
+   <label><input type="checkbox" data-l="ndvi"> صورة NDVI</label>
+   <input type="range" id="op" min="0" max="100" value="70" aria-label="شفافية NDVI">
+   <label><input type="checkbox" data-l="outside" checked> المزروع خارج العقود</label>
+   <label><input type="checkbox" data-l="inside" checked> المزروع داخل العقود</label>
+   <label><input type="checkbox" data-l="contracts" checked> العقود الزراعية 🔒</label>
+   <label><input type="checkbox" data-l="admin" checked> حدود النواحي</label>
+   <label><input type="checkbox" data-l="river" checked> النهر</label>
+   <p class="note">للاستخدام الداخلي: البيانات بيها معلومات عقود فلا تنشارك.<br>
+   صورة وحدة بوقت الذروة وعتبات ما متحقق منها، فلا تعتبر دليلاً قانونياً.<br>
+   «خارج العقود» يعني خارج طبقة العقود المتوفرة، وممكن تكون الطبقة ناقصة.</p>
+  </div>
+ </aside>
+ <div id="center">
+  <div id="toolbar">
+   <span class="note" id="count"></span>
+   <span class="sp"></span>
+   <button id="shape" hidden>تعديل الشكل</button><button id="multi" hidden>تحديد عدة حقول</button><button id="all-shown" hidden>حدد كل اللي بالشاشة</button><button id="undo" hidden>تراجع</button>
+   <button id="zin" aria-label="تكبير">+</button><button id="zout" aria-label="تصغير">−</button><button id="zall">كل المنطقة</button>
+   <button id="half">نص الشاشة + جدول</button>
+   <button id="side-t">إخفاء اللوحة</button>
+  </div>
+  <div id="mapwrap">
+   <div id="map" dir="ltr"></div>
+   <div id="legend"></div>
+   <div id="card" hidden></div>
+   <div id="draw" hidden></div>
+   <div id="msg">جاري تحميل البيانات ...</div>
+  </div>
+  <div id="mtable" hidden></div>
+ </div>
+</main>
+<script src="vendor/leaflet/leaflet.js"></script>
+<script src="label.js"></script>
+<script src="stats.js"></script>
+<script src="draw.js"></script>
+<script src="users.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

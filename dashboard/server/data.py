@@ -1,0 +1,165 @@
+"""The prepared files turned into what the page asks for: GeoJSON, the list of places, and NDVI tiles."""
+import json
+import math
+import os
+
+import geopandas as gpd
+import numpy as np
+import rasterio
+import shapely
+from rasterio.enums import Resampling
+from rasterio.windows import from_bounds
+
+from ..prepare.ndvi import HIGH, LOW
+
+HALF = 20037508.342789244            # half the width of the web map, metres
+SIMPLIFY_M = 4.0                     # less than half a satellite pixel
+# the colours of the plugin's ndvi_ramp.qml
+RAMP = [(-0.2, "5b4b38"), (0.0, "b9a47a"), (0.1, "e8dfc0"), (0.2, "f6f0a8"), (0.3, "cfe56a"), (0.4, "8fd14f"),
+        (0.5, "4fb848"), (0.65, "229a3d"), (0.8, "0c6b2e"), (0.95, "03421d"), (1.0, "03421d")]
+
+
+# name in the page: name in the prepared table (also used for the drawn pieces, shapes.py)
+FIELD_COLUMNS = {"id": "uid", "k": "class_code", "in": "inside", "f": "is_field", "c": "certainty", "r": "reasons",
+                 "irr": "irr_auto", "ha": "area_ha", "n": "nahia", "q": "qadaa", "sec": "sector_no", "secn": "sector_name",
+                 "par": "parcel_no", "d": "dist_river_m", "run": "run", "cu": "contract_uid", "st": "status",
+                 "g": "parent_id", "pin": "parent_inside_pct"}
+
+
+def colour_table():
+    """4 x 256 table: byte value of the NDVI copy -> red, green, blue, alpha."""
+    values = LOW + (np.arange(256) - 1) / 254 * (HIGH - LOW)
+    stops = [s for s, _ in RAMP]
+    lut = np.zeros((4, 256), "uint8")
+    for band in range(3):
+        lut[band] = np.interp(values, stops, [int(c[band * 2:band * 2 + 2], 16) for _, c in RAMP])
+    lut[3, 1:] = 255
+    return lut
+
+
+def features(frame, columns, decimals=2, simplify=SIMPLIFY_M):
+    """GeoJSON bytes. `columns` = {name in the page: name in the table}. Coordinates in lon/lat, 5 decimals (about 1 m)."""
+    geoms = frame.geometry.simplify(simplify, preserve_topology=True).to_crs(4326).values
+    geoms = shapely.transform(geoms, lambda xy: np.round(xy, 5))
+    table = frame[list(columns.values())]
+    rows = json.loads(table.to_json(orient="values", force_ascii=False, double_precision=decimals))
+    keys = list(columns)
+    parts = []
+    for row, geometry in zip(rows, shapely.to_geojson(geoms)):
+        props = json.dumps(dict(zip(keys, row)), ensure_ascii=False, separators=(",", ":"))
+        parts.append(f'{{"type":"Feature","properties":{props},"geometry":{geometry}}}')
+    return ('{"type":"FeatureCollection","features":[' + ",".join(parts) + "]}").encode("utf-8")
+
+
+def bounds_latlng(frame):
+    """[[south, west], [north, east]] as Leaflet wants it."""
+    w, s, e, n = frame.to_crs(4326).total_bounds
+    return [[round(float(s), 5), round(float(w), 5)], [round(float(n), 5), round(float(e), 5)]]
+
+
+class Data:
+    def __init__(self, cfg):
+        self.dir = cfg["data_dir"]
+        path = os.path.join(self.dir, "manifest.json")
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"No prepared data in {self.dir}. Run first:  python -m dashboard.prepare")
+        with open(path, encoding="utf-8") as f:
+            self.manifest = json.load(f)
+        fields = gpd.read_file(os.path.join(self.dir, self.manifest["fields_file"]))
+        contracts = gpd.read_file(os.path.join(self.dir, self.manifest["contracts_file"]))
+        nahiyas = gpd.read_file(cfg["admin"], layer="nahiya_adm3")
+        qadaas = gpd.read_file(cfg["admin"], layer="qadaa_adm2")
+        river = gpd.read_file(cfg["river"])
+        fields = self._with_contract_status(fields, contracts)
+        self.pieces = self._places(fields, self.manifest["runs"])     # what a label is saved with
+        self.contract_ids = set(contracts.contract_uid)
+        self.frame = fields
+        self.contracts = contracts                                   # as prepared, for the export
+        self.pivot_sizes = cfg["pivot_sizes"]                        # dunum, offered by the circle tool
+        self.lut = colour_table()
+        self.images = {}                                              # (year, season) -> its NDVI pictures
+        for run in self.manifest["runs"]:
+            if run.get("ndvi"):
+                tif = os.path.join(self.dir, run["ndvi"])
+                if os.path.isfile(tif):
+                    with rasterio.open(tif) as src:
+                        self.images.setdefault((run["year"], run["season"]), []).append((tif, tuple(src.bounds)))
+        self.json = {
+            "meta": json.dumps(self._meta(fields), ensure_ascii=False).encode("utf-8"),
+            "fields": features(fields, FIELD_COLUMNS, decimals=4),            # 2 decimals would lose about 10 ha in total
+            "contracts": features(contracts, {
+                "id": "contract_uid", "st": "status", "pct": "cultivated_pct", "ha": "area_in_run_ha", "got": "cultivated_ha",
+                "a": "run_area", "y": "year", "s": "season", "n": "nahia", "holder": "holder_name", "sample": "is_sample", "par": "parcel_no", "sec": "sector_no", "secn": "sector_name"}),
+            "nahiyas": features(nahiyas.to_crs(32638), {"name": "adm3_name", "ar": "adm3_name1", "q": "adm2_name"}),
+            "qadaas": features(qadaas.to_crs(32638), {"name": "adm2_name", "ar": "adm2_name1"}),
+            "river": features(river.to_crs(32638), {"name": "name"}),
+        }
+
+    @staticmethod
+    def _places(fields, runs):
+        dates = {r["run"]: (r["image_start"], r["image_end"]) for r in runs}
+        points = fields.geometry.representative_point()
+        return {uid: {"run": run, "run_area": area, "year": int(year), "season": season, "contract_uid": contract,
+                      "x": round(float(p.x), 1), "y": round(float(p.y), 1), "area_ha": round(float(ha), 4),
+                      "image_start": dates[run][0], "image_end": dates[run][1]}
+                for uid, run, area, year, season, contract, p, ha in zip(fields.uid, fields.run, fields.run_area, fields.year,
+                                                                        fields.season, fields.contract_uid, points, fields.area_ha)}
+
+    @staticmethod
+    def _with_contract_status(fields, contracts):
+        """The status of the contract each inside piece belongs to, taken from the same area, year and season."""
+        keys = ["contract_uid", "run_area", "year", "season"]
+        status = contracts[keys + ["status"]].drop_duplicates(keys)
+        return gpd.GeoDataFrame(fields.merge(status, on=keys, how="left"), geometry="geometry", crs=fields.crs)
+
+    def _meta(self, fields):
+        places = []
+        for name, group in fields.groupby("nahia"):
+            q = group.qadaa.iloc[0]
+            periods = sorted({f"{int(y)}|{s}" for y, s in zip(group.year, group.season)})   # when this place was analysed
+            places.append({"nahia": name, "nahia_ar": group.nahia_ar.iloc[0], "qadaa": q, "qadaa_ar": group.qadaa_ar.iloc[0],
+                           "bounds": bounds_latlng(group), "periods": periods})
+        return {
+            "made": self.manifest["made"],
+            "sample_names": self.manifest["sample_names"],
+            "min_field_ha": self.manifest["min_field_ha"],
+            "runs": [{k: r[k] for k in ("run", "area", "year", "season", "image_start", "image_end")} for r in self.manifest["runs"]],
+            "ndvi": bool(self.images),
+            "places": sorted(places, key=lambda p: (p["qadaa_ar"], p["nahia_ar"])),
+            "bounds": bounds_latlng(fields),
+        }
+
+    def tile(self, year, season, z, x, y):
+        """PNG of one map tile of that year's and season's NDVI image, or None when no image covers it."""
+        if not (0 <= z <= 19 and 0 <= x < 2 ** z and 0 <= y < 2 ** z):
+            return None
+        size = 2 * HALF / 2 ** z
+        left, top = -HALF + x * size, HALF - y * size
+        right, bottom = left + size, top - size
+        out = np.zeros((256, 256), "uint8")
+        hit = False
+        for tif, (w, s, e, n) in self.images.get((year, season), ()):
+            if right <= w or left >= e or top <= s or bottom >= n:
+                continue
+            # the part of the tile this image covers, in tile pixels
+            col0 = max(0, math.floor((w - left) / size * 256))
+            col1 = min(256, math.ceil((e - left) / size * 256))
+            row0 = max(0, math.floor((top - n) / size * 256))
+            row1 = min(256, math.ceil((top - s) / size * 256))
+            if col1 <= col0 or row1 <= row0:
+                continue
+            step = size / 256
+            with rasterio.open(tif) as src:
+                window = from_bounds(left + col0 * step, top - row1 * step, left + col1 * step, top - row0 * step, src.transform)
+                part = src.read(1, window=window, out_shape=(row1 - row0, col1 - col0), boundless=True, fill_value=0,
+                                resampling=Resampling.nearest)
+            view = out[row0:row1, col0:col1]
+            view[view == 0] = part[view == 0]
+            hit = True
+        if not hit or not out.any():
+            return None
+        rgba = self.lut[:, out]
+        with rasterio.io.MemoryFile() as memory:
+            with memory.open(driver="PNG", width=256, height=256, count=4, dtype="uint8") as png:
+                png.write(rgba)
+            return memory.read()

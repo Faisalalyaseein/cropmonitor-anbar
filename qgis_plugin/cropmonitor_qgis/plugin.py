@@ -31,6 +31,8 @@ class CropMonitorPlugin:
         self.panel.show(); self.panel.raise_()
 
     def unload(self):
+        if self.panel is not None:
+            self.panel.dashboard.stop()
         if self.action:
             self.iface.removeToolBarIcon(self.action)
             self.iface.removePluginMenu("CropMonitor", self.action)

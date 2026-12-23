@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>الواقع الزراعي في الأنبار: تسجيل الدخول</title>
+<link rel="stylesheet" href="app.css">
+<link rel="icon" href="data:,">
+</head>
+<body class="login">
+<div class="door">
+ <div class="logos"><img src="img/logo-gizdz.png" alt="GIZ"><img src="img/logo-anbar.png" alt="محافظة الأنبار"><img src="img/logo-agri.png" alt="مديرية زراعة الأنبار"></div>
+ <h1>الواقع الزراعي في الأنبار</h1>
+
+ <section id="setup" hidden>
+  <p>ماكو حسابات بعد. أول حساب (سوبر أدمن) يتسوى من هذا الحاسوب بأمر، بنافذة ثانية من مجلد المشروع:</p>
+  <code dir="ltr">.venv\Scripts\python.exe -m dashboard.users create-superadmin</code>
+  <p>بعدها حدّث هاي الصفحة.</p>
+ </section>
+
+ <form id="signin" hidden>
+  <label>اسم المستخدم<input name="username" autocomplete="username" dir="ltr" required></label>
+  <label>كلمة السر<input name="password" type="password" autocomplete="current-password" dir="ltr" required></label>
+  <button class="on">دخول</button>
+  <p class="note">نسيت كلمة السر؟ اطلب من السوبر أدمن يعيد تعيينها.</p>
+ </form>
+
+ <form id="change" hidden>
+  <p id="why"></p>
+  <label>كلمة السر الحالية<input name="old" type="password" autocomplete="current-password" dir="ltr" required></label>
+  <label>كلمة السر الجديدة (8 أحرف على الأقل)<input name="new" type="password" autocomplete="new-password" dir="ltr" minlength="8" required></label>
+  <label>أعد الجديدة<input name="again" type="password" autocomplete="new-password" dir="ltr" minlength="8" required></label>
+  <button class="on">حفظ</button>
+  <a id="back" href="./" hidden>رجوع بدون تغيير</a>
+  <button type="button" id="leave">خروج</button>
+ </form>
+
+ <p id="error" role="alert" hidden></p>
+</div>
+<script src="login.js"></script>
+</body>
+</html>

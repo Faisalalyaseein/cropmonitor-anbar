@@ -14,6 +14,7 @@ from qgis.PyQt.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateE
                                  QTextBrowser, QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 
 from . import env_manager, paths, results
+from .dashboard_link import DashboardLink
 from .i18n import LANGS, TEXT, lang, set_lang, t
 from .runner import EXTRA_GROUPS, Job, build_config
 
@@ -325,6 +326,14 @@ class Panel(QDockWidget):
         self.btn_farmmap = QPushButton(); self.btn_farmmap.clicked.connect(self.print_farms); lay.addWidget(self.btn_farmmap)
         self.lbl_stale = QLabel(); self.lbl_stale.setWordWrap(True); self.lbl_stale.setStyleSheet("background:#FFF4D6;border:1px solid #E0B94A;padding:6px;"); self.lbl_stale.hide(); lay.addWidget(self.lbl_stale)
         self.btn_update_run = QPushButton(); self.btn_update_run.clicked.connect(self.update_run); self.btn_update_run.hide(); lay.addWidget(self.btn_update_run)
+        self.g_dash = QGroupBox(); d = QVBoxLayout(self.g_dash); r3 = QHBoxLayout()
+        self.dashboard = DashboardLink(self)
+        self.btn_dash = QPushButton(); self.btn_dash.clicked.connect(self.dashboard.open)
+        self.btn_dash_load = QPushButton(); self.btn_dash_load.clicked.connect(self.dashboard.load)
+        r3.addWidget(self.btn_dash); r3.addWidget(self.btn_dash_load); d.addLayout(r3)
+        self.lbl_dash = QLabel(); self.lbl_dash.setWordWrap(True); self.lbl_dash.setStyleSheet("color:gray;")
+        self.lbl_dash.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse); self.lbl_dash.hide(); d.addWidget(self.lbl_dash)
+        lay.addWidget(self.g_dash)
         self.txt = QTextBrowser(); self.txt.setOpenExternalLinks(True); self.txt.setMinimumHeight(220); lay.addWidget(self.txt, 1)
         return w
 
@@ -379,6 +388,7 @@ class Panel(QDockWidget):
             w.setToolTip(self._tip(k))
         self.btn_plan.setText(t("btn_plan")); self.btn_run.setText(t("btn_run")); self.btn_stop.setText(t("btn_stop"))
         self.lbl_pick.setText(t("res_pick")); self.btn_load.setText(t("res_load")); self.btn_open.setText(t("res_open")); self.btn_refresh.setText(t("res_refresh")); self.btn_report.setText(t("res_report")); self.btn_report.setToolTip(self._tip("tip_report")); self.btn_print.setText(t("res_print")); self.btn_print.setToolTip(self._tip("tip_print")); self.btn_farmmap.setText(t("res_farmmap")); self.btn_farmmap.setToolTip(self._tip("tip_farmmap")); self.btn_update_run.setText(t("btn_update_run")); self.btn_update_run.setToolTip(self._tip("tip_update_run")); self._show_stale()
+        self.g_dash.setTitle(t("dash_title")); self.btn_dash.setText(t("dash_open")); self.btn_dash.setToolTip(self._tip("tip_dash_open")); self.btn_dash_load.setText(t("dash_load")); self.btn_dash_load.setToolTip(self._tip("tip_dash_load"))
         self.lbl_draft.setText(t("draft_banner")); self.txt_help.setHtml(f"<div dir='{'rtl' if ar else 'ltr'}'>{t('help_text')}</div>")
         self._env_text(); self._show_summary()
         if self._status_fn:                    # the status and the current-action lines are re-written in the new language

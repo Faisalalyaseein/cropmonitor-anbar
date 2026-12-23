@@ -1,0 +1,395 @@
+"""Shapes that a person draws over the detected fields: a pivot circle, a cut along a line, a merge.
+
+The prepared fields are never written. An operation says which pieces it takes away and which new ones it puts in their
+place; what is shown is the prepared pieces with the saved operations replayed in order. A line only divides the pieces
+it meets and a merge is their union, so neither adds nor loses planted ground. A circle makes one field with the standard
+round shape, so bare gaps inside it count as part of the pivot (the detected green is kept beside it). All work is in
+metres (UTM 38N). Contract boundaries themselves never change.
+"""
+import json
+import math
+import os
+import threading
+import uuid
+
+import geopandas as gpd
+import numpy as np
+import shapely
+from rasterio.features import rasterize
+from rasterio.transform import from_origin
+from scipy.signal import fftconvolve
+from shapely.ops import split
+
+from .accounts import Refused
+from .data import FIELD_COLUMNS, features
+
+CRS = 32638
+DUNUM_M2 = 2500.0
+SMALL_M2 = 500.0              # 0.2 dunum: a smaller remainder joins its neighbour instead of becoming a field
+MERGE_GAP_M = 20.0            # a path or a canal between two parts of one field
+CROP_CLASSES = (1, 2, 3)
+NEIGHBOUR = 0.25              # a circle covering less of a field than this has only grazed a neighbour
+MAX_TARGETS = 500
+MAX_LINE_POINTS = 200
+
+
+MAX_AROUND, MIN_EDGE = 0.45, 0.45
+
+
+def radius_of(dunum):
+    return math.sqrt(dunum * DUNUM_M2 / math.pi)
+
+
+def polygons(geom):
+    """The polygons in a geometry, whatever a cut returned."""
+    if geom is None or geom.is_empty:
+        return []
+    if geom.geom_type == "Polygon":
+        return [geom]
+    return [p for part in getattr(geom, "geoms", []) for p in polygons(part)]
+
+
+def joined(parts):
+    return parts[0] if len(parts) == 1 else shapely.union_all(parts)
+
+
+def without_crumbs(parts):
+    """Parts under SMALL_M2 go with the largest one, so that no ground is lost and no crumbs become fields."""
+    parts = sorted(parts, key=lambda p: p.area, reverse=True)
+    big = [p for p in parts[1:] if p.area >= SMALL_M2]
+    small = [p for p in parts[1:] if p.area < SMALL_M2]
+    return [joined([parts[0], *small]), *big]
+
+
+def reasons(records, drop=()):
+    out = []
+    for r in records:
+        out += [w for w in str(r.get("reasons") or "").split(",") if w and w not in drop and w not in out]
+    return ",".join(out)
+
+
+def piece(source, geom, min_field_ha, **changes):
+    r = dict(source, **changes)
+    r["geometry"] = geom
+    r["uid"] = "e" + uuid.uuid4().hex[:15]
+    r["area_ha"] = round(geom.area / 10000.0, 6)
+    r["cultivated"] = int(r["class_code"] in CROP_CLASSES)
+    r["is_field"] = int(r["cultivated"] == 1 and r["area_ha"] >= min_field_ha)
+    r["certainty"] = "review" if r["reasons"] and r["is_field"] else "auto"
+    if not r.get("parent_id"):
+        r["parent_id"] = r["uid"]
+    return r
+
+
+# ---------- the three tools: each returns (ids taken away, new pieces, {new id: ids it came from}) ----------
+
+def contract_of(r):
+    return r["contract_uid"] if isinstance(r["contract_uid"], str) and r["contract_uid"] else None
+
+
+def circle(pieces, centre, size, min_field_ha):
+    """A pivot is one field with the standard round shape. The green outside the circle stays as ordinary fields."""
+    disc = shapely.Point(centre).buffer(radius_of(size), quad_segs=32)
+    full = disc.area
+    for r in pieces.values():                                  # an earlier drawn pivot keeps its ground
+        if r.get("pivot_size") and r["geometry"].intersects(disc):
+            disc = disc.difference(r["geometry"])
+    if disc.area < 0.9 * full:
+        raise Refused("الدائرة تتقاطع هواي ويا محور مرسوم قبل")
+    pivot = "drawn-" + uuid.uuid4().hex[:12]
+    removed, added, came_from, groups = [], [], {}, {}
+    for uid, r in pieces.items():
+        if r["class_code"] not in CROP_CLASSES or r.get("pivot_size") or not r["geometry"].intersects(disc):
+            continue
+        covered = sum(p.area for p in polygons(r["geometry"].intersection(disc)))
+        if covered < SMALL_M2:
+            continue
+        removed.append(uid)
+        groups.setdefault((r["run"], contract_of(r)), []).append((uid, r, covered))
+        outside = polygons(r["geometry"].difference(disc))
+        if sum(p.area for p in outside) >= SMALL_M2:          # what is left is an ordinary field to be classified
+            # a field the circle only grazes is a neighbour and stays what it was (it may be a pivot itself);
+            # a field that is largely inside was the pivot plus what grew beside it, and that rest is no pivot
+            beside = covered >= NEIGHBOUR * r["geometry"].area
+            changes = {"class_code": 3, "class": "field", "irr_auto": "", "parent_id": None,
+                       "reasons": reasons([r], drop=("pivot_probable",))} if beside else \
+                      {"parent_id": r["parent_id"] if r["class_code"] in (1, 2) else None}
+            for part in without_crumbs(outside):
+                new = piece(r, part, min_field_ha, beside=bool(beside),
+                            parent_inside_pct=100.0 if contract_of(r) else 0.0, **changes)
+                added.append(new)
+                came_from[new["uid"]] = [uid]
+    area = {key: sum(c for _, _, c in items) for key, items in groups.items()}
+    green = sum(area.values())
+    if green < 0.5 * disc.area:
+        raise Refused("أقل من نصف الدائرة خضرة. حرّك المركز أو صغّر الحجم")
+    # the pivot is one field: it belongs where most of its green is (contract boundaries themselves never change)
+    main = max(area, key=area.get)
+    uid, source, _ = max(groups[main], key=lambda i: i[2])
+    inside_share = round(100 * sum(a for (_, contract), a in area.items() if contract) / green, 1)
+    new = piece(source, disc, min_field_ha, class_code=1, **{"class": "pivot"}, irr_auto="pivot", parent_id=pivot,
+                pivot_size=size, green_ha=round(green / 10000.0, 6), parent_inside_pct=inside_share,
+                reasons=reasons([r for items in groups.values() for _, r, _ in items], drop=("pivot_probable",)))
+    added.append(new)
+    came_from[new["uid"]] = [uid]                              # what was entered on its main part stays with it
+    return removed, added, came_from, pivot
+
+
+def fit(pieces, point, sizes):
+    """The standard circle that best matches the green around a clicked point: (size, centre, share of it that is green).
+
+    A circle fits when it is mostly green, its rim is green just inside, and there is no green just outside. Green
+    stuck to one side (a neighbouring field) only spoils that side of the rim, so the pivot is still found."""
+    step = 5.0
+    reach = 2 * radius_of(max(sizes)) + 40
+    around = shapely.Point(point).buffer(reach)
+    green = [r["geometry"] for r in pieces.values()
+             if r["class_code"] in CROP_CLASSES and not r.get("pivot_size") and r["geometry"].intersects(around)]
+    if not green:
+        return None
+    n = int(2 * reach / step) + 1
+    left, top = point[0] - reach, point[1] + reach
+    grid = rasterize(green, out_shape=(n, n), transform=from_origin(left, top, step, step), dtype="uint8").astype("float32")
+    rows, cols = np.mgrid[0:n, 0:n]
+    away = np.hypot(left + (cols + .5) * step - point[0], top - (rows + .5) * step - point[1])
+    found = []
+    for size in sizes:
+        r = radius_of(size)
+        k = int((r + 30) / step) + 1
+        y, x = np.mgrid[-k:k + 1, -k:k + 1] * step
+        d = np.hypot(x, y)
+        share = lambda mask: fftconvolve(grid, mask.astype("float32"), mode="same") / mask.sum()
+        cover, inner, outer = share(d <= r), share((d > r - 15) & (d <= r)), share((d > r + 5) & (d <= r + 30))
+        score = cover + inner - outer
+        # the click must be inside the circle, the circle must be green, and its surroundings clearly less so: in
+        # ground that is green everywhere any circle would "fit" (limits chosen on the Anbar 2026 winter fields)
+        score[(away > 0.9 * r) | (cover < 0.8) | (outer > MAX_AROUND) | (inner - outer < MIN_EDGE)] = -9
+        row, col = np.unravel_index(np.argmax(score), score.shape)
+        if score[row, col] > 1.0:
+            found.append((float(score[row, col]), size, (left + (col + .5) * step, top - (row + .5) * step), float(cover[row, col])))
+    if not found:
+        return None
+    _, size, centre, cover = max(found)
+    return size, centre, round(100 * min(cover, 1.0))
+
+
+def cut(pieces, line, targets, min_field_ha):
+    """`targets`: the chosen pieces, or none for every field the line crosses."""
+    line = shapely.LineString(line)
+    removed, added, came_from = [], [], {}
+    for uid in targets or list(pieces):
+        r = pieces[uid]
+        if r["class_code"] not in CROP_CLASSES or not r["geometry"].intersects(line):
+            continue
+        parts, divided = [], False
+        for polygon in polygons(r["geometry"]):
+            result = polygons(split(polygon, line))
+            divided = divided or len(result) > 1
+            parts += result
+        parts = without_crumbs(parts) if divided else []
+        if len(parts) < 2:
+            continue
+        removed.append(uid)
+        keep_parent = r["class_code"] in (1, 2)               # two crops under one pivot stay one pivot
+        for part in parts:
+            new = piece(r, part, min_field_ha, parent_id=r["parent_id"] if keep_parent else None)
+            added.append(new)
+            came_from[new["uid"]] = [uid]
+    if not removed:
+        raise Refused("الخط ما قسم أي قطعة. لازم يعبر القطعة من طرف لطرف")
+    return removed, added, came_from
+
+
+def merge(pieces, targets, min_field_ha):
+    if len(targets) < 2:
+        raise Refused("اختار قطعتين أو أكثر")
+    records = [pieces[uid] for uid in targets]
+    if len({r["run"] for r in records}) > 1:
+        raise Refused("القطع من تشغيلين مختلفين")
+    if len({r["contract_uid"] for r in records}) > 1:
+        raise Refused("ما يندمج: حدود العقود ما تتغير. الدمج داخل نفس العقد أو خارج العقود")
+    reached, rest = [records[0]], records[1:]
+    while rest:
+        near = [r for r in rest if any(r["geometry"].distance(x["geometry"]) <= MERGE_GAP_M for x in reached)]
+        if not near:
+            raise Refused(f"القطع متباعدة (أكثر من {MERGE_GAP_M:.0f} متر)")
+        reached += near
+        rest = [r for r in rest if not any(r is x for x in near)]
+    largest = max(records, key=lambda r: r["area_ha"])
+    new = piece(largest, shapely.union_all([r["geometry"] for r in records]), min_field_ha, reasons=reasons(records),
+                parent_id=largest["parent_id"] if largest["class_code"] in (1, 2) else None,
+                dist_river_m=min(r["dist_river_m"] for r in records))
+    return list(targets), [new], {new["uid"]: list(targets)}
+
+
+# ---------- the saved operations ----------
+
+def stored(record):
+    """A piece as it is written in the file."""
+    out = {}
+    for key, value in record.items():
+        if key == "geometry":
+            out[key] = shapely.to_wkb(value, hex=True)
+        elif hasattr(value, "item"):                          # a numpy number
+            out[key] = value.item()
+        else:
+            out[key] = value
+        if isinstance(out[key], float) and math.isnan(out[key]):
+            out[key] = None
+    return out
+
+
+def loaded(record):
+    return dict(record, geometry=shapely.from_wkb(record["geometry"]))
+
+
+class Shapes:
+    def __init__(self, data, edits, sizes, min_field_ha):
+        self.data, self.edits, self.sizes, self.min_field_ha = data, edits, list(sizes), min_field_ha
+        self.base = {r["uid"]: r for r in data.frame.to_dict("records")}
+        self.runs = {r["run"]: r for r in data.manifest["runs"]}
+        self.folder = os.path.dirname(os.path.abspath(edits.path))
+        self.lock = threading.Lock()                          # one drawing operation at a time
+        self.refresh()
+
+    def _place(self, r):
+        point = r["geometry"].representative_point()
+        run = self.runs[r["run"]]
+        return {"run": r["run"], "run_area": r["run_area"], "year": int(r["year"]), "season": r["season"],
+                "contract_uid": r["contract_uid"], "x": round(point.x, 1), "y": round(point.y, 1),
+                "area_ha": round(float(r["area_ha"]), 4), "image_start": run["image_start"], "image_end": run["image_end"]}
+
+    def refresh(self):
+        """Replay the saved operations over the prepared pieces."""
+        current, pivots, orphaned = dict(self.base), {}, 0
+        ever = {}
+        for op in self.edits.shape_ops():
+            for r in op["added"]:
+                ever[r["uid"]] = r
+            if not all(uid in current for uid in op["removed"]):
+                orphaned += 1                                 # a new engine run no longer has what this was drawn on
+                continue
+            for uid in op["removed"]:
+                del current[uid]
+            current.update({r["uid"]: loaded(r) for r in op["added"]})
+            if op["pivot"]:
+                pivots[op["pivot"]["id"]] = dict(op["pivot"], by=op["by"], at=op["at"])
+        alive = {r["parent_id"] for r in current.values()}
+        self.current = current
+        self.added = {uid: r for uid, r in current.items() if uid not in self.base}
+        self.pivots = [p for key, p in pivots.items() if key in alive]
+        self.orphaned = orphaned
+        places = {uid: place for uid, place in self.data.pieces.items() if uid in current}
+        places.update({uid: self._place(r) for uid, r in self.added.items()})
+        self.edits.pieces = places
+        self.edits.known = set(self.base) | set(ever)
+
+    def state(self):
+        """What the page needs to show the drawn shapes over the prepared ones."""
+        added = {"type": "FeatureCollection", "features": []}
+        if self.added:
+            frame = gpd.GeoDataFrame(list(self.added.values()), geometry="geometry", crs=CRS)
+            for column in ("pivot_size", "green_ha"):     # only drawn pivots carry them
+                if column not in frame.columns:
+                    frame[column] = None
+            added = json.loads(features(frame, dict(FIELD_COLUMNS, pv="pivot_size", green="green_ha"), decimals=4,
+                                        simplify=0.5))
+        return {"removed": [uid for uid in self.base if uid not in self.current], "added": added, "pivots": self.pivots,
+                "orphaned": self.orphaned}
+
+    def shown(self, body):
+        """The pieces of the year and season the page is looking at."""
+        return {uid: r for uid, r in self.current.items()
+                if str(r["year"]) == str(body.get("year")) and r["season"] == body.get("season")}
+
+    def suggest(self, body):
+        """The pivot circle that fits around a clicked point, for the page to show before anything is saved."""
+        point = self._points([body.get("centre")], 1, 1)[0]
+        with self.lock:
+            found = fit(self.shown(body), point, self.sizes)
+        if not found:
+            raise Refused("ما لكيت دائرة واضحة هنا. اختار الحجم واسحب المركز على المحور")
+        size, centre, green = found
+        back = gpd.GeoSeries([shapely.Point(centre)], crs=CRS).to_crs(4326).iloc[0]
+        return {"size": size, "lat": round(back.y, 6), "lng": round(back.x, 6), "green": green}
+
+    # ---------- an operation asked for by the page ----------
+    @staticmethod
+    def _points(value, least, most):
+        """[[lat, lng], ...] from the page, as UTM coordinates."""
+        ok = (isinstance(value, list) and least <= len(value) <= most
+              and all(isinstance(p, list) and len(p) == 2 and all(isinstance(v, (int, float)) and math.isfinite(v) for v in p)
+                      and -90 <= p[0] <= 90 and -180 <= p[1] <= 180 for p in value))
+        if not ok:
+            raise Refused("النقاط غير صحيحة")
+        points = gpd.GeoSeries([shapely.Point(lng, lat) for lat, lng in value], crs=4326).to_crs(CRS)
+        return [(p.x, p.y) for p in points]
+
+    def _targets(self, value):
+        if value is None:
+            return []
+        if not isinstance(value, list) or len(value) > MAX_TARGETS or not all(isinstance(u, str) for u in value):
+            raise Refused(f"اختار لحد {MAX_TARGETS} قطعة")
+        if any(u not in self.current for u in value):
+            raise Refused("أكو قطعة ما موجودة. حدّث الصفحة")
+        return list(dict.fromkeys(value))
+
+    def apply(self, body, by):
+        """One drawing operation, saved. Returns what it did: {tool, removed, added}."""
+        with self.lock:
+            tool = body.get("tool")
+            shown = self.shown(body)
+            pivot = None
+            if tool == "circle":
+                size = body.get("size")
+                if size not in self.sizes:
+                    raise Refused("حجم المحور مو بالقائمة")
+                centre = self._points([body.get("centre")], 1, 1)[0]
+                removed, added, came_from, key = circle(shown, centre, size, self.min_field_ha)
+                lat, lng = body["centre"]
+                pivot = {"id": key, "size": size, "lat": lat, "lng": lng, "radius": round(radius_of(size), 1),
+                         "year": int(body["year"]), "season": body["season"], "x": round(centre[0], 1), "y": round(centre[1], 1)}
+            elif tool == "cut":
+                line = self._points(body.get("line"), 2, MAX_LINE_POINTS)
+                targets = self._targets(body.get("uids"))
+                removed, added, came_from = cut(shown if not targets else self.current, line, targets, self.min_field_ha)
+            elif tool == "merge":
+                removed, added, came_from = merge(self.current, self._targets(body.get("uids")), self.min_field_ha)
+            else:
+                raise Refused("طلب غير صحيح")
+            self.edits.save_shape(tool, removed, [stored(r) for r in added], pivot, came_from, by)
+            self.refresh()
+            self.export()
+            return {"tool": tool, "removed": len(removed), "added": [r["uid"] for r in added]}
+
+    def undo(self, by):
+        with self.lock:
+            records, holders, was_shape = self.edits.undo(by)
+            if was_shape:
+                self.refresh()
+            self.export()
+            return records, holders, was_shape
+
+    # ---------- the GeoPackage copy, for QGIS and ArcGIS ----------
+    def export(self):
+        """The drawn shapes with what was entered on them. Rewritten after each change."""
+        path = os.path.join(self.folder, "edits.gpkg")
+        if not self.added and not os.path.exists(path):
+            return
+        labels = self.edits.all()[0]
+        fields = [{"uid": uid, "run": r["run"], "nahia": r["nahia"], "contract_uid": r["contract_uid"],
+                   "area_dunum": round(r["area_ha"] * 4, 1), "class_code": int(r["class_code"]),
+                   "pivot_size": int(r["pivot_size"]) if r.get("pivot_size") else 0,
+                   **{k: (labels.get(uid) or {}).get(k, "") for k in ("cls", "crop", "irr", "by", "at")},
+                   "geometry": r["geometry"]} for uid, r in self.added.items()]
+        temporary = os.path.join(self.folder, "_new_edits.gpkg")
+        try:
+            if os.path.exists(temporary):
+                os.remove(temporary)
+            columns = ["uid", "run", "nahia", "contract_uid", "area_dunum", "class_code", "pivot_size", "cls", "crop", "irr", "by", "at"]
+            frame = gpd.GeoDataFrame(fields or None, columns=columns + ["geometry"], geometry="geometry", crs=CRS)
+            frame.to_file(temporary, layer="edited_fields", driver="GPKG", engine="pyogrio",
+                          geometry_type="MultiPolygon", promote_to_multi=True)
+            os.replace(temporary, path)
+        except OSError as error:                              # open in another program: the data itself is saved
+            print(f"edits.gpkg was not updated: {error}")
