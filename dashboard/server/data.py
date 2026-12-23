@@ -4,6 +4,7 @@ import math
 import os
 
 import geopandas as gpd
+import pandas as pd
 import numpy as np
 import rasterio
 import shapely
@@ -66,11 +67,19 @@ class Data:
         with open(path, encoding="utf-8") as f:
             self.manifest = json.load(f)
         fields = gpd.read_file(os.path.join(self.dir, self.manifest["fields_file"]))
-        contracts = gpd.read_file(os.path.join(self.dir, self.manifest["contracts_file"]))
+        if self.manifest["contracts_file"]:
+            contracts = gpd.read_file(os.path.join(self.dir, self.manifest["contracts_file"]))
+        else:                                                        # prepared without a contracts file
+            columns = ("contract_uid", "status", "cultivated_pct", "area_in_run_ha", "cultivated_ha", "run_area", "year",
+                       "season", "nahia", "holder_name", "is_sample", "parcel_no", "sector_no", "sector_name")
+            contracts = gpd.GeoDataFrame({c: pd.Series(dtype=object) for c in columns}, geometry=[], crs=32638)
         nahiyas = gpd.read_file(cfg["admin"], layer="nahiya_adm3")
         qadaas = gpd.read_file(cfg["admin"], layer="qadaa_adm2")
         river = gpd.read_file(cfg["river"])
-        fields = self._with_contract_status(fields, contracts)
+        if self.manifest["contracts_file"]:
+            fields = self._with_contract_status(fields, contracts)
+        else:
+            fields = fields.assign(status=None)
         self.pieces = self._places(fields, self.manifest["runs"])     # what a label is saved with
         self.contract_ids = set(contracts.contract_uid)
         self.frame = fields
@@ -122,6 +131,7 @@ class Data:
         return {
             "made": self.manifest["made"],
             "sample_names": self.manifest["sample_names"],
+            "has_contracts": bool(self.manifest["contracts_file"]),
             "min_field_ha": self.manifest["min_field_ha"],
             "runs": [{k: r[k] for k in ("run", "area", "year", "season", "image_start", "image_end")} for r in self.manifest["runs"]],
             "ndvi": bool(self.images),

@@ -146,7 +146,7 @@ header .who>button{max-width:130px;overflow:hidden;text-overflow:ellipsis;white-
 #card dl{margin-top:8px;border-top:1px solid var(--line);padding-top:6px}
 
 /* changing shapes */
-#draw{position:absolute;top:10px;right:10px;width:max-content;max-width:min(330px,calc(100% - 20px));background:#fff;border-radius:12px;box-shadow:0 6px 22px rgba(0,0,0,.35);padding:8px 10px;z-index:860;font-size:12.5px}
+#draw{position:absolute;top:10px;right:10px;width:max-content;max-width:min(390px,calc(100% - 20px));background:#fff;border-radius:12px;box-shadow:0 6px 22px rgba(0,0,0,.35);padding:8px 10px;z-index:860;font-size:12.5px}
 #draw[hidden]{display:none}
 #draw .dt{display:flex;gap:6px;align-items:center}#draw .sp{flex:1;min-width:14px}
 #draw .dr{margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}#draw .dr .note{margin:0;flex-basis:100%}
@@ -155,4 +155,15 @@ header .who>button{max-width:130px;overflow:hidden;text-overflow:ellipsis;white-
 #map.drawing{cursor:crosshair}
 .handle{background:#FFEB3B;border:2px solid #263238;border-radius:50%;cursor:move}
 
-#card button.fit{width:100%;margin:4px 0 8px;font-weight:600}
+#card button.edit{width:100%;margin:8px 0 2px;font-weight:600}
+#card .ask{border:2px solid #E65100;border-radius:10px;padding:8px;margin:6px 0;background:#FFF8E1}
+#card .ask ul,#draw ul.warn{margin:5px 0;padding-inline-start:18px}
+.chk{display:flex;gap:6px;align-items:center;margin:5px 0;font-size:12px}.chk select{font-family:inherit;font-size:12px}
+#draw ul.warn{flex-basis:100%;color:#8D3B00;background:#FFF8E1;border-radius:8px;padding-block:5px}
+#draw .dr>b,#draw .dr .chk{flex-basis:100%}
+#card button:disabled{opacity:.45;cursor:default}
+.elabel{width:0;height:0;pointer-events:none!important}
+.elabel span{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;background:rgba(255,255,255,.93);border:1px solid #37474F;border-radius:6px;padding:0 5px;font-size:11px;line-height:1.7;direction:rtl}
+.elabel.new span{background:#FFEB3B}
+body.nocontracts label:has(>#f-in),body.nocontracts label:has(>#f-st),body.nocontracts label:has(>#f-sec),body.nocontracts #preset,
+body.nocontracts label:has(>[data-l=inside]),body.nocontracts label:has(>[data-l=contracts]),body.nocontracts .contracts-only{display:none}

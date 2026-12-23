@@ -6,7 +6,7 @@ const CROPC = ['#E0A300', '#D16BA5', '#00876C', '#B5391C', '#3A6FD8'];
 const IRRC = {pivot: '#1565C0', sprinkler: '#D55E00', surface: '#009E73', drip: '#D16BA5', unknown: '#9E9E9E'};
 const GROWN = ['ANN', 'PER'];                   // classes that count as cultivated once a person has chosen them
 
-let lists = null, corrected = true, labels = {}, picked = [], multi = false, saved = '', armed = '', reviewing = false, clickedAt = null;
+let lists = null, corrected = true, labels = {}, picked = [], multi = false, saved = '', armed = '', reviewing = false, clickedAt = null, asking = null, numberLayer;
 const entry = {source: '', confidence: '', observed: ''};          // remembered while the page stays open
 
 /* ---------- what a field is ---------- */
@@ -25,6 +25,8 @@ const certOf = p => decided(p) ? 'done' : p.c;
 const cropKey = p => { const l = labOf(p); return !l || !l.cls ? 'none' : l.cls === 'ANN' ? 'ANN:' + l.crop : l.cls; };
 const cropName = key => key === 'none' ? 'غير مصنّف' : key.startsWith('ANN:') ? key.slice(4) : lists.classes[key] || key;
 const isAdmin = () => me.role !== 'viewer';
+const pieceNo = id => id.slice(-7).toUpperCase();        // the short number shown on the card and on the map
+const SHAPE_CHANGE = {circle: 'باقي بعد المحور', cut: 'قص', merge: 'دمج'};
 
 /* ---------- applying what the server holds ---------- */
 function applyRecords(records) {               // merged into what is known; a null takes the record away
@@ -42,12 +44,12 @@ function applyHolders(holders) {
 /* ---------- picking ---------- */
 function restyle(item) { if (item.layer) item.layer.setStyle(item.isContract ? contractStyle(item) : fieldStyle(item)); }
 function closeCard() {
-  const old = picked; picked = []; saved = ''; armed = ''; $('#card').hidden = true;
+  const old = picked; picked = []; saved = ''; armed = ''; asking = null; $('#card').hidden = true;
   old.forEach(restyle);
 }
 function pick(items, point) {
   const old = picked;
-  picked = items; armed = '';
+  picked = items; armed = ''; asking = null;
   old.forEach(restyle);
   if (!items.length) return closeCard();
   items.forEach(f => { if (!shapes.hasLayer(f.layer)) shapes.addLayer(f.layer); restyle(f); f.layer.bringToFront(); });
@@ -90,6 +92,7 @@ function fieldCard(list) {
     const contract = p.in ? contracts.find(c => c.p.id === p.cu && c.p.a === run.area && c.p.y === run.year && c.p.s === run.season) : null;
     info += `<dl><dt>الناحية</dt><dd>${esc(place ? place.nahia_ar : p.n)}</dd>${p.in ? `<dt>المقاطعة</dt><dd>${sectorText(p)}</dd>` : ''}
       <dt>النمط الآلي</dt><dd>${p.pv ? `محور مرسوم، حجم ${p.pv} دونم (الخضرة المكشوفة بداخله ${fmt(dunum(p.green))} دونم)` : CLASSES[p.k] || p.k}</dd>
+      ${p.ed ? `<dt>تعديل الشكل</dt><dd>${p.pv ? 'رسم محور' : SHAPE_CHANGE[p.ed]}، <bdi>${esc(p.who)}</bdi>، <bdi>${esc((p.at || '').slice(0, 16))}</bdi>${p.src ? '، ' + esc(p.src) : ''}</dd>` : ''}
       <dt>تاريخ الصور</dt><dd><bdi>${esc(run.image_start)}</bdi> إلى <bdi>${esc(run.image_end)}</bdi></dd>
       <dt>البعد عن الفرات</dt><dd><bdi>${(p.d / 1000).toFixed(1)}</bdi> كم</dd>${contractRows(contract)}</dl>`;
     if (l) info += `<p class="note">سجله <bdi>${esc(l.by)}</bdi> في <bdi>${esc(l.at.slice(0, 16))}</bdi>: ${esc(l.source)}، ${esc(l.confidence)}، تاريخ المشاهدة <bdi>${esc(l.observed)}</bdi></p>`;
@@ -98,7 +101,7 @@ function fieldCard(list) {
   }
   if (!isAdmin()) body += '<p class="note">للعرض فقط. التصنيف للأدمن.</p>';
   else {
-    if (one && p.k <= 3 && !p.pv) body += '<button type="button" class="fit" data-fit>⭕ خليه محور دائري</button>';
+    if (asking) body += askRows(list);
     const note = one ? (p.lab && p.lab.note) || '' : '';
     body += `<div class="ct">شنو مزروع؟</div>
       <div class="chips">${lists.crops.map((c, i) => chip(key === 'ANN:' + c, `data-crop="${esc(c)}"`, esc(c), CROPC[i % 5], i < 9 ? i + 1 : '')).join('')}</div>
@@ -106,6 +109,7 @@ function fieldCard(list) {
       <div class="chips">${Object.entries(lists.classes).filter(([k]) => k !== 'ANN').map(([k, t]) => chip(key === k, `data-cls="${k}"`, t)).join('')}</div>
       <div class="ct">نوع الري</div>
       <div class="chips">${Object.entries(lists.irrigation).map(([k, t]) => chip(irr === k, `data-irr="${k}"`, t, IRRC[k])).join('')}</div>
+      ${one && p.k <= 3 ? '<button type="button" class="edit" data-edit>✏️ تعديل الشكل (قص، دمج، محور)</button>' : ''}
       <details ${$('#card details[open]') ? 'open' : ''}><summary>${esc(entry.source || lists.sources[0])} · ${esc(entry.confidence || lists.confidence[0])} · <bdi>${entry.observed || 'تاريخ الصورة'}</bdi> (غيّر)</summary>
         <label>المصدر<select data-e="source">${option(lists.sources, entry.source)}</select></label>
         <label>الثقة<select data-e="confidence">${option(lists.confidence, entry.confidence)}</select></label>
@@ -115,7 +119,7 @@ function fieldCard(list) {
   }
   body += info;
   return {
-    head: one ? (p.in ? 'داخل عقد' : 'خارج العقود') : `${fmt(list.length)} حقل محدد`,
+    head: one ? `${p.in ? 'داخل عقد' : meta.has_contracts ? 'خارج العقود' : 'حقل'} · رقم <bdi>${pieceNo(p.id)}</bdi>` : `${fmt(list.length)} حقل محدد`,
     tiles: [[key === null ? 'مختلف' : esc(cropName(key)), 'المحصول أو الصنف'], [`<bdi>${fmt(dunum(area))}</bdi> دونم`, 'المساحة']],
     body,
   };
@@ -145,15 +149,30 @@ function afterChange() {                         // colours, counts, the review 
   saved ||= '';
   render(); reviewPanel(); card();
 }
-function save(change) {
+const confirmedPivot = p => p.k === 1 || !!p.pv;
+function askRows(list) {                          // "this is a pivot" needs more than one tap when the detection is not sure
+  const probable = list.every(f => confirmedPivot(f.p) || f.p.k === 2);
+  const ok = asking.seen && (probable || asking.source);
+  return `<div class="ask"><b>متأكد إنه محوري؟</b>
+    <ul><li>الكشف الآلي: ${probable ? 'محور محتمل، مو مؤكد' : 'ما شافه محور'}</li>
+      <li>المحور يبين بالصورة الجوية دائرة أو جزء واضح منها</li>
+      <li>إذا ملاصق له زرع ثاني، اعزله أول: تعديل الشكل، ثم محور</li></ul>
+    ${probable ? '' : `<label class="chk">شلون تأكدت؟ <select data-a="source"><option value="">اختار</option>${option(lists.sources, asking.source)}</select></label>`}
+    <label class="chk"><input type="checkbox" data-a="seen" ${asking.seen ? 'checked' : ''}> شفت الشكل على الصورة الجوية</label>
+    <button type="button" class="on" data-yes ${ok ? '' : 'disabled'}>إي، محوري</button> <button type="button" data-no>لا</button></div>`;
+}
+function save(change, checked) {
   const list = picked.filter(f => !f.isContract);
   if (!isAdmin() || !list.length) return;
+  if (change.irr === 'pivot' && !checked && armed !== JSON.stringify(change) + list.length && list.some(f => !confirmedPivot(f.p))) {
+    asking = {change, seen: false, source: ''}; saved = ''; card(); $('#card').scrollTop = 0; return;
+  }
   const key = JSON.stringify(change) + list.length;
   if (list.length > 50 && armed !== key) {       // many at once: the same button a second time
     armed = key; saved = `اضغط مرة ثانية حتى تطبق على ${fmt(list.length)} حقل`; return card();
   }
-  armed = '';
-  const sent = Object.fromEntries(Object.entries(entry).filter(([, v]) => v));
+  armed = ''; asking = null;
+  const sent = Object.fromEntries(Object.entries({...entry, ...(checked && checked.source ? {source: checked.source} : {})}).filter(([, v]) => v));
   send('labels', {uids: list.map(f => f.p.id), change, entry: sent})
     .then(({records}) => { applyRecords(records); saved = `✓ انحفظ ${list.length > 1 ? 'لـ ' + fmt(list.length) + ' حقل' : ''}`; afterChange(); toast(saved); })
     .catch(err => { saved = err.message; card(); });
@@ -167,6 +186,31 @@ function undo() {
 function toast(text) {
   $('#msg').textContent = text; $('#msg').hidden = false;
   clearTimeout(toast.timer); toast.timer = setTimeout(() => { $('#msg').hidden = true; }, 2500);
+}
+
+/* ---------- numbers on the changed pieces, when zoomed in ---------- */
+function changeText(p) {
+  const l = p.lab, parts = [];
+  if (p.pv) parts.push(`محور ${p.pv}`); else if (p.ed) parts.push(SHAPE_CHANGE[p.ed]);
+  if (l && l.cls) parts.push(cropName(cropKey(p)));
+  if (l && l.irr && l.irr !== 'unknown' && !p.pv) parts.push(lists.irrigation[l.irr]);
+  return parts.join('، ');
+}
+function editLabels() {
+  if (!lists) return;
+  numberLayer ||= L.layerGroup().addTo(map);
+  numberLayer.clearLayers();
+  if (pending || map.getZoom() < 14 || !on('numbers')) return;
+  const view = map.getBounds();
+  let n = 0;
+  for (const f of visibleFields()) {
+    if (!(f.p.lab || (f.p.ed && (f.p.pv || f.p.f))) || !view.intersects(f.bounds)) continue;     // no number on crumbs
+    const text = changeText(f.p);
+    if (!text) continue;
+    numberLayer.addLayer(L.marker(f.centre, {interactive: false, keyboard: false,
+      icon: L.divIcon({className: 'elabel', iconSize: null, html: `<span><b><bdi>${pieceNo(f.p.id)}</bdi></b> ${esc(text)}</span>`})}));
+    if (++n >= 200) break;
+  }
 }
 
 /* ---------- the review list ---------- */
@@ -203,9 +247,9 @@ function labelEvents() {
     else if ('irr' in d) save({irr: d.irr});
     else if ('undo' in d) undo();
     else if ('next' in d) { saved = ''; next(); }
-    else if ('fit' in d) {                        // from the card: fit a circle where the field was tapped
-      const f = picked[0], at = clickedAt && inside(f, clickedAt) ? clickedAt : f.centre;
-      setTool('circle'); toolClick(at); }
+    else if ('edit' in d) setTool('cut');          // from the card: change the shape of this field
+    else if ('yes' in d) save(asking.change, asking);
+    else if ('no' in d) { asking = null; card(); }
     else if ('pieces' in d) {
       const c = picked[0].p;
       saved = '';
@@ -213,6 +257,8 @@ function labelEvents() {
     }
   });
   $('#card').addEventListener('change', e => {
+    const a = e.target.dataset.a;
+    if (a && asking) { asking[a] = a === 'seen' ? e.target.checked : e.target.value; return card(); }
     const k = e.target.dataset.e;
     if (k) { entry[k] = e.target.value; armed = ''; card(); }
     else if ('note' in e.target.dataset) save({note: e.target.value});

@@ -215,6 +215,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/fit":                           # only a suggestion: nothing is saved
                 return self._json(HTTPStatus.OK, shapes.suggest(body))
             if path == "/api/shape":
+                if body.get("preview"):                      # what it would do, for the person to confirm
+                    return self._json(HTTPStatus.OK, shapes.preview(body))
                 done = shapes.apply(body, by=user["username"])
                 return self._json(HTTPStatus.OK, {"done": done, "records": edits.all()[0], "shapes": shapes.state()})
             records, holders, was_shape = shapes.undo(by=user["username"])

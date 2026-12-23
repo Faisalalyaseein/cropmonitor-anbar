@@ -42,7 +42,7 @@ def _read_json(path):
         return {}
 
 
-def write_config(results_dir: str, contracts: str = "") -> dict:
+def write_config(results_dir: str, contracts: str = None) -> dict:
     """This computer's settings file for the dashboard. Choices already in it are kept; the folders are kept current."""
     path = os.path.join(data_dir(), "dashboard.json")
     template = _read_json(os.path.join(code_root(), "dashboard", "dashboard.json"))
@@ -53,13 +53,37 @@ def write_config(results_dir: str, contracts: str = "") -> dict:
     if not old:                               # first time: the template's path only means something in the project folder
         beside = os.path.normpath(os.path.join(code_root(), "dashboard", spec.get("path", "")))
         spec["path"] = beside if os.path.isfile(beside) else ""
-    if contracts:
+    if contracts is not None:                 # "" = the person chose to work without a contracts file
         spec["path"] = contracts
+        cfg["no_contracts"] = not contracts
     cfg["contracts"] = spec
     os.makedirs(data_dir(), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
     return dict(cfg, _path=path)
+
+
+def contracts_ok(path: str, spec: dict) -> bool:
+    """A GeoPackage that has the contracts layer with its columns (not just any GeoPackage)."""
+    if not path or not os.path.isfile(path):
+        return False
+    layer = QgsVectorLayer(f"{path}|layername={spec.get('layer', '')}", "contracts", "ogr")
+    if not layer.isValid():
+        return False
+    names = {f.name() for f in layer.fields()}
+    return all(v in names for v in (spec.get("fields") or {}).values() if v)
+
+
+def find_contracts(spec: dict, results_dir: str) -> str:
+    """A usable contracts file that is already at hand: open in this QGIS project, or in a usual place."""
+    places = [layer.source().split("|")[0] for layer in QgsProject.instance().mapLayers().values()]
+    folders = [QgsSettings().value("cropmonitor/contracts_dir", ""), data_dir(), os.path.dirname(results_dir),
+               os.path.join(code_root(), "db")]
+    places += [os.path.join(folder, "agricontract_monitor.gpkg") for folder in folders if folder]
+    for path in places:
+        if path.lower().endswith(".gpkg") and contracts_ok(path, spec):
+            return os.path.normpath(path)
+    return ""
 
 
 def is_stale(results_dir: str) -> bool:
@@ -69,6 +93,12 @@ def is_stale(results_dir: str) -> bool:
         return True
     made = os.path.getmtime(manifest)
     return any(os.path.getmtime(f) > made for f in glob.glob(os.path.join(results_dir, "*", "run_summary.json")))
+
+
+def contracts_changed(contracts: str) -> bool:
+    """True when the data was prepared with another contracts file (or without one) than the one chosen now."""
+    before = _read_json(os.path.join(data_dir(), "manifest.json")).get("contracts_source")
+    return before is not None and os.path.normcase(before) != os.path.normcase(os.path.normpath(contracts) if contracts else "")
 
 
 def server_answers(port: int) -> bool:
@@ -135,6 +165,7 @@ class DashboardLink(QObject):
 
     def _busy(self, on):
         self.panel.btn_dash.setEnabled(not on)
+        self.panel.btn_dash_contracts.setEnabled(not on)
         self.panel.btn_dash_load.setEnabled(not on)
 
     def _say(self, key, **kw):
@@ -158,37 +189,91 @@ class DashboardLink(QObject):
     def _results_dir(self) -> str:
         return self.panel.ed_res.text().strip() or paths.default_results()
 
+    # ---------- the contracts file (optional: without it the dashboard still opens) ----------
+    def _pick_file(self, spec) -> str:
+        """Asks for the contracts file until a usable one is chosen or the person gives up ("")."""
+        while True:
+            start = QgsSettings().value("cropmonitor/contracts_dir", "")
+            path, _ = QFileDialog.getOpenFileName(self.panel, t("dash_pick_title"), start, "GeoPackage (*.gpkg)")
+            if not path:
+                return ""
+            if contracts_ok(path, spec):
+                QgsSettings().setValue("cropmonitor/contracts_dir", os.path.dirname(path))
+                return os.path.normpath(path)
+            fields = spec.get("fields") or {}
+            QMessageBox.warning(self.panel, t("title"), t("dash_wrong_contracts", p=os.path.basename(path),
+                                                           layer=spec.get("layer", ""), field=fields.get("id", "")))
+
+    def _contracts(self, cfg, results):
+        """The settings with a usable contracts file, or with none; None when the person closed the question."""
+        spec = cfg["contracts"]
+        path = spec.get("path", "")
+        if contracts_ok(path, spec):
+            return cfg
+        if not path and cfg.get("no_contracts"):
+            return cfg                                        # chosen before: not asked again
+        found = find_contracts(spec, results)
+        if found:
+            self._say("dash_using_contracts", p=found)
+            return write_config(results, found)
+        box = QMessageBox(QMessageBox.Icon.Question, t("title"), t("dash_no_contracts_q"), parent=self.panel)
+        choose = box.addButton(t("dash_pick_btn"), QMessageBox.ButtonRole.AcceptRole)
+        without = box.addButton(t("dash_without_btn"), QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() is without:
+            return write_config(results, "")
+        if box.clickedButton() is choose:
+            picked = self._pick_file(spec)
+            return write_config(results, picked) if picked else None
+        return None
+
+    def choose_contracts(self):
+        """The "Contracts file" button: add or change the file, then prepare again."""
+        if not self._ready():
+            return
+        results = self._results_dir()
+        cfg = write_config(results)
+        picked = self._pick_file(cfg["contracts"])
+        if not picked:
+            return
+        have = os.path.isfile(os.path.join(data_dir(), "manifest.json"))
+        if have and contracts_changed(picked) and QMessageBox.question(self.panel, t("title"), t("dash_contracts_change_q")) != YES:
+            return
+        self._prepare(write_config(results, picked))
+
     # ---------- open ----------
     def open(self):
         if not self._ready():
             return
         results = self._results_dir()
-        cfg = write_config(results)
-        stale = is_stale(results)
         have = os.path.isfile(os.path.join(data_dir(), "manifest.json"))
-        if have and stale:
-            stale = QMessageBox.question(self.panel, t("title"), t("dash_update_q")) == YES
-        if stale:
+        if not have and not glob.glob(os.path.join(results, "*", "run_summary.json")):
+            QMessageBox.information(self.panel, t("title"), t("dash_no_runs", p=results))
+            return
+        cfg = write_config(results)
+        newer = is_stale(results)
+        if have and not newer and not contracts_changed(cfg["contracts"].get("path", "")):
+            self._account(cfg)                                # nothing to prepare: the contracts file is not needed
+            return
+        cfg = self._contracts(cfg, results)
+        if cfg is None:
+            return
+        must = not have or contracts_changed(cfg["contracts"].get("path", ""))
+        if must or (newer and QMessageBox.question(self.panel, t("title"), t("dash_update_q")) == YES):
             self._prepare(cfg)
         else:
             self._account(cfg)
 
     def _prepare(self, cfg):
-        contracts = cfg["contracts"].get("path", "")
-        if not os.path.isfile(contracts):
-            QMessageBox.information(self.panel, t("title"), t("dash_pick_contracts"))
-            start = QgsSettings().value("cropmonitor/contracts_dir", "")
-            contracts, _ = QFileDialog.getOpenFileName(self.panel, t("dash_pick_title"), start, "GeoPackage (*.gpkg)")
-            if not contracts:
-                return
-            QgsSettings().setValue("cropmonitor/contracts_dir", os.path.dirname(contracts))
-            cfg = write_config(self._results_dir(), contracts)
         self.stop()                   # the server reads the prepared files when it starts, so it is started again after
         self._say("dash_preparing")
 
         def done(code, out):
             if code != 0:
                 self._fail("dash_prepare_failed", out)
+                if os.path.isfile(os.path.join(data_dir(), "manifest.json")):
+                    self._account(cfg)                        # the data prepared before is still there: open that
                 return
             self._account(cfg)
         self._step(["dashboard.prepare", cfg["_path"]], done)

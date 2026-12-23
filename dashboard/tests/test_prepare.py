@@ -1,4 +1,6 @@
 """Slice 1: preparing the data, on the invented world of conftest.py."""
+import json
+
 import pandas as pd
 import geopandas as gpd
 import pytest
@@ -101,3 +103,29 @@ def test_wrong_column_name_stops_with_a_message(world):
     cfg["contracts"]["fields"]["holder"] = "no_such_column"
     with pytest.raises(ValueError, match="no_such_column"):
         run_it(world, contracts=cfg["contracts"])
+
+
+def test_without_a_contracts_file_the_dashboard_still_works(world):
+    """A computer that has results but no contracts file must still get a dashboard."""
+    from dashboard.export import export
+    from dashboard.server.data import Data
+    cfg = load_config(world / "dashboard.json")
+    cfg["contracts"]["path"] = ""
+    m = prepare(cfg, say=lambda *_: None)
+    assert (m["contracts_file"], m["contracts_source"], m["sample_names"], m["totals"]["contracts"]) == ("", "", False, 0)
+    assert all(c["ok"] for c in m["area_check"])
+    P = gpd.read_file(world / "out" / "fields.gpkg")
+    assert (P.inside == 0).all() and not P.reasons.fillna("").str.contains("outside").any()      # unknown, not "outside"
+    data = Data(cfg)
+    meta = json.loads(data.json["meta"])
+    assert meta["has_contracts"] is False and json.loads(data.json["contracts"])["features"] == []
+    assert len(json.loads(data.json["fields"])["features"]) == len(P)
+    done = export(cfg, str(world / "out" / "corrected.gpkg"), say=lambda *_: None)
+    assert done["fields"] == len(P) and done["contracts"] == 0
+
+
+def test_an_empty_contracts_path_in_the_settings_stays_empty(world):
+    cfg = json.loads((world / "dashboard.json").read_text(encoding="utf-8"))
+    cfg["contracts"]["path"] = ""
+    (world / "dashboard.json").write_text(json.dumps(cfg), encoding="utf-8")
+    assert load_config(world / "dashboard.json")["contracts"]["path"] == ""

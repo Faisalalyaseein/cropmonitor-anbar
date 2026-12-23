@@ -111,7 +111,7 @@ function statsMap(everywhere) {             // `everywhere` = fields passing the
   return `<div class="box full">
     <div class="row"><h3>وين تتركز الزراعة</h3>
       <span class="seg">${LEVELS.map(([k, t]) => `<button data-level="${k}" class="${level === k ? 'on' : ''}">${t}</button>`).join('')}</span>
-      <select id="metric" aria-label="المقياس">${Object.entries(METRIC).map(([k, m]) => `<option value="${k}" ${STATS.metric === k ? 'selected' : ''}>${m[0]}</option>`).join('')}</select>
+      <select id="metric" aria-label="المقياس">${Object.entries(METRIC).filter(([k]) => meta.has_contracts || k !== 'out').map(([k, m]) => `<option value="${k}" ${STATS.metric === k ? 'selected' : ''}>${m[0]}</option>`).join('')}</select>
       <button data-extent>${STATS.all ? 'المناطق المحللة' : 'كل الأنبار'}</button>
       <span class="note">أقل<span class="ramp">${RAMP.map(c => `<i style="background:${c}"></i>`).join('')}</span>أكثر. المخطط = ما محلل بعد.</span></div>
     <div class="mapcard">${svg}<div class="rank">${rank}<p class="note">اضغط منطقة حتى تصير الأرقام كلها عليها، واضغطها ثانية حتى ترجع.</p></div></div>
@@ -186,8 +186,8 @@ function renderStats() {
   const rows = placesNow().map(place => {
     const l = everywhere.filter(f => f.p.n === place.nahia), c = Call.filter(x => x.p.n === place.nahia);
     return `<tr data-nahia="${esc(place.nahia)}" class="${$('#f-nahia').value === place.nahia ? 'sel' : ''}"><td>${esc(place.nahia_ar)}</td><td>${esc(place.qadaa_ar)}</td>
-      <td>${fmt(areaOf(l))}</td><td>${fmt(areaOf(l.filter(f => !f.p.in)))}</td><td>${fmt(pivotsOutside(l))}</td>
-      <td><bdi>${fmt(c.filter(x => x.p.st === 'planted').length)} / ${fmt(c.length)}</bdi></td><td>${fmt(l.filter(f => isField(f.p) && certOf(f.p) === 'review').length)}</td></tr>`;
+      <td>${fmt(areaOf(l))}</td><td class="contracts-only">${fmt(areaOf(l.filter(f => !f.p.in)))}</td><td class="contracts-only">${fmt(pivotsOutside(l))}</td>
+      <td class="contracts-only"><bdi>${fmt(c.filter(x => x.p.st === 'planted').length)} / ${fmt(c.length)}</bdi></td><td>${fmt(l.filter(f => isField(f.p) && certOf(f.p) === 'review').length)}</td></tr>`;
   }).join('');
   const dates = seasonRuns().map(r => [r.image_start, r.image_end]).flat().sort();
   const s = filterState(), fieldFilters = s.irr || s.k || s.cert || s.crop || s.in === 'in';
@@ -198,10 +198,10 @@ function renderStats() {
       <span class="seg"><button data-corr="1" class="${corrected ? 'on' : ''}">بعد التصحيح</button><button data-corr="" class="${corrected ? '' : 'on'}">الآلية الأصلية</button></span>
       ${fieldFilters ? '<span class="note">أرقام العقود تتأثر بالمكان والمقاطعة وحالة العقد بس.</span>' : ''}</div>
     ${kpi(fmt(total), 'المساحة المزروعة (دونم)')}
-    ${kpi(fmt(outside), 'منها خارج العقود (دونم)', edges >= 1 ? `منها <bdi>${fmt(edges)}</bdi> أطراف حقول أغلبها داخل عقد` : '')}
+    ${!meta.has_contracts ? '' : kpi(fmt(outside), 'منها خارج العقود (دونم)', edges >= 1 ? `منها <bdi>${fmt(edges)}</bdi> أطراف حقول أغلبها داخل عقد` : '')}
     ${kpi(fmt(planted.length), 'حقول مزروعة (1 هكتار فأكثر)')}
-    ${kpi(fmt(pivotsOutside(L)), 'محاور ومرشات خارج العقود', 'أكثر من نصفها برا. المرشات من الإدخال بس')}
-    ${kpi(s.in === 'out' || s.in === 'mostly' ? 'ما ينطبق' : `${fmt(state('planted'))} / ${fmt(C.length)}`, 'عقود مزروعة')}
+    ${!meta.has_contracts ? '' : kpi(fmt(pivotsOutside(L)), 'محاور ومرشات خارج العقود', 'أكثر من نصفها برا. المرشات من الإدخال بس')}
+    ${!meta.has_contracts ? '' : kpi(s.in === 'out' || s.in === 'mostly' ? 'ما ينطبق' : `${fmt(state('planted'))} / ${fmt(C.length)}`, 'عقود مزروعة')}
     ${kpi(fmt(kinds), 'أنواع محاصيل مسجلة', entered.length ? `<bdi>${fmt(entered.length)}</bdi> حقل مصنّف يدوياً` : corrected ? 'ما مصنّف أي حقل بعد' : 'التصنيف اليدوي مطفي')}
     ${statsMap(everywhere)}
     <div class="box half"><h3>المحاور حسب الحجم</h3>${pivotSizes(L).length ? bars(pivotSizes(L), null, 'محور') : '<p class="note">ما أكو محاور بهذا الاختيار.</p>'}
@@ -209,12 +209,12 @@ function renderStats() {
     <div class="box half"><h3>حسب المحصول أو الصنف</h3>${crops.length ? bars(crops, 'f-crop') : `<p class="note">${corrected ? 'ما مصنّف أي حقل بهذا الاختيار.' : 'التصنيف اليدوي مطفي بهذا العرض.'}</p>`}
       <p class="note">من الحقول المصنّفة يدوياً بس (${fmt(entered.length)} من ${fmt(planted.length)} حقل). التصنيف من طابور المراجعة مو عينة عشوائية، فما ينحسب منه رقم دقة.</p></div>
     <div class="box half"><h3>حسب نوع الري</h3>${bars(irr, 'f-irr')}<p class="note">المحوري ينكشف من الشكل. المرشات والسيحي والتنقيط من الإدخال.</p></div>
-    <div class="box half"><h3>داخل العقود وخارجها (دونم)</h3>${stacked([['داخل العقود', inContracts, '#008F75'], ['خارج العقود', outside, '#E65100']])}
+    <div class="box half contracts-only"><h3>داخل العقود وخارجها (دونم)</h3>${stacked([['داخل العقود', inContracts, '#008F75'], ['خارج العقود', outside, '#E65100']])}
       <h3 class="next">العقود حسب الحالة (عدد)</h3>${stacked(Object.entries(STATE).map(([k, v]) => [v[0], state(k), v[1]]))}</div>
     <div class="box half"><h3>البعد عن الفرات</h3>${bars(far)}<p class="note">البعد عن النهر قرينة بس، ما يثبت مصدر المي.</p>
       <h3 class="next">تقدم المراجعة (حقول)</h3>${stacked([['مراجَع', done, '#008F75'], ['باقي للمراجعة', review, '#B0BEC5']])}</div>
-    <div class="box full"><h3>حسب الناحية</h3><div class="wide"><table><thead><tr><th>الناحية</th><th>القضاء</th><th>المزروع (دونم)</th><th>خارج العقود (دونم)</th>
-      <th>محاور ومرشات خارج العقود</th><th>عقود مزروعة</th><th>تحتاج مراجعة</th></tr></thead><tbody>${rows}</tbody></table></div></div>
+    <div class="box full"><h3>حسب الناحية</h3><div class="wide"><table><thead><tr><th>الناحية</th><th>القضاء</th><th>المزروع (دونم)</th><th class="contracts-only">خارج العقود (دونم)</th>
+      <th class="contracts-only">محاور ومرشات خارج العقود</th><th class="contracts-only">عقود مزروعة</th><th>تحتاج مراجعة</th></tr></thead><tbody>${rows}</tbody></table></div></div>
     <p class="note full">تاريخ الصور: <bdi>${esc(dates[0])}</bdi> إلى <bdi>${esc(dates[dates.length - 1])}</bdi> (يختلف حسب المنطقة). تاريخ واحد بالذروة ما يفصل البساتين والنبت الطبيعي عن المحاصيل.
       «خارج العقود» يعني خارج طبقة العقود المتوفرة، وممكن تكون الطبقة ناقصة.</p></div>`;
   page.scrollTop = scroll;

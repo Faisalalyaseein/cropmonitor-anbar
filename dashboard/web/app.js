@@ -92,6 +92,7 @@ function render() {
     ? `المعروض: ${fmt(count.length)} حقل (1 هكتار فأكثر)، مساحة مزروعة ${fmt(dunum(ha))} دونم`
     : 'ما أكو نتائج لهاي السنة وهذا الموسم';
   if (!$('#mtable').hidden) table();
+  editLabels();
 }
 
 function legend() {
@@ -263,7 +264,11 @@ async function start() {
   $('#year').value = latest.year; $('#season').value = latest.season; periodChoices();
   options($('#f-qadaa'), [...new Map(meta.places.map(p => [p.qadaa, p.qadaa_ar]))], 'كل الأقضية');
   nahiaOptions(); sectionOptions();
-  $('#sample').hidden = !meta.sample_names;
+  $('#sample').hidden = !meta.sample_names && meta.has_contracts;
+  if (!meta.has_contracts) {                        // nothing about contracts is known: say so and take those controls away
+    document.body.classList.add('nocontracts');
+    $('#sample').textContent = 'ماكو ملف عقود: داخل العقود وخارجها وحالتها ما محسوبة. أضفه من QGIS: زر «ملف العقود»';
+  }
   if (!meta.ndvi) $('[data-l=ndvi]').disabled = true;
   title(); legend();
   lastView = map.getBounds();
@@ -279,7 +284,7 @@ async function start() {
     if (add) { if (hit) toggle(hit); } else if (hit) pick([hit], point); else closeCard();
   });
   map.on('zoomend', () => { if (far() !== drawnFar) render(); });
-  map.on('moveend', () => { if (page !== 'map') return; lastView = map.getBounds(); if (!$('#mtable').hidden) table(); });
+  map.on('moveend', () => { if (page !== 'map') return; lastView = map.getBounds(); if (!$('#mtable').hidden) table(); editLabels(); });
   $$('[name=base]').forEach(r => r.addEventListener('change', () => {
     Object.values(base).forEach(l => l.remove()); if (base[r.value]) base[r.value].addTo(map);
   }));

@@ -22,6 +22,7 @@ from shapely.ops import split
 
 from .accounts import Refused
 from .data import FIELD_COLUMNS, features
+from .edits import CONFIDENCE, SOURCES
 
 CRS = 32638
 DUNUM_M2 = 2500.0
@@ -87,19 +88,22 @@ def contract_of(r):
     return r["contract_uid"] if isinstance(r["contract_uid"], str) and r["contract_uid"] else None
 
 
-def circle(pieces, centre, size, min_field_ha):
-    """A pivot is one field with the standard round shape. The green outside the circle stays as ordinary fields."""
+def circle(pieces, centre, size, min_field_ha, replace=None):
+    """A pivot is one field with the standard round shape. The green outside the circle stays as ordinary fields.
+    `replace`: a pivot drawn before that this circle corrects."""
+    if replace and not (pieces.get(replace) or {}).get("pivot_size"):
+        raise Refused("المحور اللي تعدله ما موجود. حدّث الصفحة")
     disc = shapely.Point(centre).buffer(radius_of(size), quad_segs=32)
     full = disc.area
-    for r in pieces.values():                                  # an earlier drawn pivot keeps its ground
-        if r.get("pivot_size") and r["geometry"].intersects(disc):
+    for uid, r in pieces.items():                              # an earlier drawn pivot keeps its ground
+        if uid != replace and r.get("pivot_size") and r["geometry"].intersects(disc):
             disc = disc.difference(r["geometry"])
     if disc.area < 0.9 * full:
         raise Refused("الدائرة تتقاطع هواي ويا محور مرسوم قبل")
     pivot = "drawn-" + uuid.uuid4().hex[:12]
     removed, added, came_from, groups = [], [], {}, {}
     for uid, r in pieces.items():
-        if r["class_code"] not in CROP_CLASSES or r.get("pivot_size") or not r["geometry"].intersects(disc):
+        if r["class_code"] not in CROP_CLASSES or (r.get("pivot_size") and uid != replace) or not r["geometry"].intersects(disc):
             continue
         covered = sum(p.area for p in polygons(r["geometry"].intersection(disc)))
         if covered < SMALL_M2:
@@ -110,15 +114,19 @@ def circle(pieces, centre, size, min_field_ha):
         if sum(p.area for p in outside) >= SMALL_M2:          # what is left is an ordinary field to be classified
             # a field the circle only grazes is a neighbour and stays what it was (it may be a pivot itself);
             # a field that is largely inside was the pivot plus what grew beside it, and that rest is no pivot
-            beside = covered >= NEIGHBOUR * r["geometry"].area
+            beside = uid == replace or covered >= NEIGHBOUR * r["geometry"].area
             changes = {"class_code": 3, "class": "field", "irr_auto": "", "parent_id": None,
                        "reasons": reasons([r], drop=("pivot_probable",))} if beside else \
                       {"parent_id": r["parent_id"] if r["class_code"] in (1, 2) else None}
             for part in without_crumbs(outside):
+                if uid == replace:
+                    changes.update(pivot_size=None, green_ha=None)
                 new = piece(r, part, min_field_ha, beside=bool(beside),
                             parent_inside_pct=100.0 if contract_of(r) else 0.0, **changes)
                 added.append(new)
                 came_from[new["uid"]] = [uid]
+    if replace and replace not in removed:
+        raise Refused("الدائرة الجديدة بعيدة عن المحور القديم")
     area = {key: sum(c for _, _, c in items) for key, items in groups.items()}
     green = sum(area.values())
     if green < 0.5 * disc.area:
@@ -262,6 +270,7 @@ class Shapes:
     def refresh(self):
         """Replay the saved operations over the prepared pieces."""
         current, pivots, orphaned = dict(self.base), {}, 0
+        how = {}                                              # drawn piece -> the operation that made it
         ever = {}
         for op in self.edits.shape_ops():
             for r in op["added"]:
@@ -272,10 +281,13 @@ class Shapes:
             for uid in op["removed"]:
                 del current[uid]
             current.update({r["uid"]: loaded(r) for r in op["added"]})
+            for r in op["added"]:
+                disc = op["pivot"] if op["pivot"] and r["parent_id"] == op["pivot"]["id"] else {}
+                how[r["uid"]] = {"ed": op["tool"], "at": op["at"], "who": op["by"], "src": disc.get("source", "")}
             if op["pivot"]:
                 pivots[op["pivot"]["id"]] = dict(op["pivot"], by=op["by"], at=op["at"])
         alive = {r["parent_id"] for r in current.values()}
-        self.current = current
+        self.current, self.how = current, how
         self.added = {uid: r for uid, r in current.items() if uid not in self.base}
         self.pivots = [p for key, p in pivots.items() if key in alive]
         self.orphaned = orphaned
@@ -284,18 +296,24 @@ class Shapes:
         self.edits.pieces = places
         self.edits.known = set(self.base) | set(ever)
 
+    def _geojson(self, records):
+        """Drawn pieces in the shape the page reads fields in."""
+        if not records:
+            return {"type": "FeatureCollection", "features": []}
+        frame = gpd.GeoDataFrame(list(records), geometry="geometry", crs=CRS)
+        for column in ("pivot_size", "green_ha"):             # only drawn pivots carry them
+            if column not in frame.columns:
+                frame[column] = None
+        made = [self.how.get(r["uid"], {}) for r in records]
+        for column in ("ed", "at", "who", "src"):
+            frame[column] = [m.get(column) for m in made]
+        columns = dict(FIELD_COLUMNS, pv="pivot_size", green="green_ha", ed="ed", at="at", who="who", src="src")
+        return json.loads(features(frame, columns, decimals=4, simplify=0.5))
+
     def state(self):
         """What the page needs to show the drawn shapes over the prepared ones."""
-        added = {"type": "FeatureCollection", "features": []}
-        if self.added:
-            frame = gpd.GeoDataFrame(list(self.added.values()), geometry="geometry", crs=CRS)
-            for column in ("pivot_size", "green_ha"):     # only drawn pivots carry them
-                if column not in frame.columns:
-                    frame[column] = None
-            added = json.loads(features(frame, dict(FIELD_COLUMNS, pv="pivot_size", green="green_ha"), decimals=4,
-                                        simplify=0.5))
-        return {"removed": [uid for uid in self.base if uid not in self.current], "added": added, "pivots": self.pivots,
-                "orphaned": self.orphaned}
+        return {"removed": [uid for uid in self.base if uid not in self.current],
+                "added": self._geojson(list(self.added.values())), "pivots": self.pivots, "orphaned": self.orphaned}
 
     def shown(self, body):
         """The pieces of the year and season the page is looking at."""
@@ -334,29 +352,80 @@ class Shapes:
             raise Refused("أكو قطعة ما موجودة. حدّث الصفحة")
         return list(dict.fromkeys(value))
 
+    def _plan(self, body):
+        """Work one drawing operation out, saving nothing: (tool, pieces before, removed, added, came_from, pivot)."""
+        tool = body.get("tool")
+        shown = self.shown(body)
+        pivot = None
+        if tool == "circle":
+            size = body.get("size")
+            if size not in self.sizes:
+                raise Refused("حجم المحور مو بالقائمة")
+            centre = self._points([body.get("centre")], 1, 1)[0]
+            replace = body.get("replace") or None
+            if replace is not None and not isinstance(replace, str):
+                raise Refused("طلب غير صحيح")
+            removed, added, came_from, key = circle(shown, centre, size, self.min_field_ha, replace)
+            lat, lng = body["centre"]
+            pivot = {"id": key, "size": size, "lat": lat, "lng": lng, "radius": round(radius_of(size), 1),
+                     "year": int(body["year"]), "season": body["season"], "x": round(centre[0], 1), "y": round(centre[1], 1)}
+        elif tool == "cut":
+            line = self._points(body.get("line"), 2, MAX_LINE_POINTS)
+            targets = self._targets(body.get("uids"))
+            shown = self.current if targets else shown
+            removed, added, came_from = cut(shown, line, targets, self.min_field_ha)
+        elif tool == "merge":
+            shown = self.current
+            removed, added, came_from = merge(shown, self._targets(body.get("uids")), self.min_field_ha)
+        else:
+            raise Refused("طلب غير صحيح")
+        return tool, shown, removed, added, came_from, pivot
+
+    def _warnings(self, tool, body, sources, added, pivot):
+        """What a person should look at again before saving."""
+        out, small = [], round(self.min_field_ha * 4, 1)
+        if tool == "circle":
+            disc = next(x for x in added if x["parent_id"] == pivot["id"])
+            share = disc["green_ha"] / disc["area_ha"]
+            if share < 0.8:
+                out.append(f"بس {share:.0%} من الدائرة خضرة بالكشف الآلي")
+            if not any(r.get("pivot_size") or r["class_code"] in (1, 2) for r in sources):
+                out.append("الكشف الآلي ما شاف محور هنا، لا مؤكد ولا محتمل")
+            elif not any(r.get("pivot_size") or r["class_code"] == 1 for r in sources):
+                out.append("هنا محور محتمل بس، مو مؤكد")
+            if len({contract_of(r) for r in sources}) > 1:
+                out.append("الدائرة تعبر حدود عقد، وتنحسب للجزء الأكبر")
+        if tool == "cut":
+            tiny = sum(1 for x in added if x["area_ha"] < self.min_field_ha)
+            if tiny:
+                out.append(f"{tiny} جزء أصغر من {small:g} دونم وما ينعد حقل")
+            if not body.get("uids") and len(sources) > 1:
+                out.append(f"الخط يقص {len(sources)} قطع مرة وحدة")
+        if tool == "merge":
+            labels = self.edits.all()[0]
+            entered = [labels.get(u) for u in body.get("uids")]
+            if any(entered) and (not all(entered) or len({(r["cls"], r["crop"], r["irr"]) for r in entered}) > 1):
+                out.append("المدخلات على القطع مختلفة، فالقطعة الجديدة ترجع غير مصنفة")
+            pivots = sum(1 for r in sources if r.get("pivot_size") or r["class_code"] == 1)
+            if pivots:
+                out.append("تدمج محور ويا غيره" if pivots < len(sources) else "تدمج أكثر من محور بقطعة وحدة")
+        return out
+
+    def preview(self, body):
+        """What saving would do, for the person to confirm. Nothing is saved."""
+        with self.lock:
+            tool, shown, removed, added, _, pivot = self._plan(body)
+            sources = [shown[uid] for uid in removed]
+            return {"tool": tool, "removed": [{"id": uid, "ha": round(float(shown[uid]["area_ha"]), 4)} for uid in removed],
+                    "added": self._geojson(added), "warnings": self._warnings(tool, body, sources, added, pivot)}
+
     def apply(self, body, by):
         """One drawing operation, saved. Returns what it did: {tool, removed, added}."""
         with self.lock:
-            tool = body.get("tool")
-            shown = self.shown(body)
-            pivot = None
-            if tool == "circle":
-                size = body.get("size")
-                if size not in self.sizes:
-                    raise Refused("حجم المحور مو بالقائمة")
-                centre = self._points([body.get("centre")], 1, 1)[0]
-                removed, added, came_from, key = circle(shown, centre, size, self.min_field_ha)
-                lat, lng = body["centre"]
-                pivot = {"id": key, "size": size, "lat": lat, "lng": lng, "radius": round(radius_of(size), 1),
-                         "year": int(body["year"]), "season": body["season"], "x": round(centre[0], 1), "y": round(centre[1], 1)}
-            elif tool == "cut":
-                line = self._points(body.get("line"), 2, MAX_LINE_POINTS)
-                targets = self._targets(body.get("uids"))
-                removed, added, came_from = cut(shown if not targets else self.current, line, targets, self.min_field_ha)
-            elif tool == "merge":
-                removed, added, came_from = merge(self.current, self._targets(body.get("uids")), self.min_field_ha)
-            else:
-                raise Refused("طلب غير صحيح")
+            tool, _, removed, added, came_from, pivot = self._plan(body)
+            if pivot:                                        # how the person knew it is a pivot
+                pivot.update({k: body[k] for k, allowed in (("source", SOURCES), ("confidence", CONFIDENCE))
+                              if body.get(k) in allowed})
             self.edits.save_shape(tool, removed, [stored(r) for r in added], pivot, came_from, by)
             self.refresh()
             self.export()

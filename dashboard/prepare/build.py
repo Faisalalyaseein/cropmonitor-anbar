@@ -49,7 +49,8 @@ def load_config(path):
 
     for key in ("results_dir", "data_dir", "admin", "river"):
         cfg[key] = full(cfg[key])
-    cfg["contracts"]["path"] = full(cfg["contracts"]["path"])
+    path = cfg["contracts"].get("path") or ""           # empty = prepare without contracts
+    cfg["contracts"]["path"] = full(path) if path else ""
     cfg.setdefault("crops", ["حنطة", "شعير", "برسيم وجت", "خضروات", "أخرى"])   # offered on the entry card
     cfg.setdefault("pivot_sizes", [50, 60, 80, 100, 120])                             # dunum, the circle tool
     return cfg
@@ -71,6 +72,9 @@ def polygons_only(geoms):
 
 def load_contracts(cfg):
     spec = cfg["contracts"]
+    if not spec["path"]:                                  # no contracts file: an empty layer with the same columns
+        columns = ("contract_uid", "sector_no", "sector_name", "parcel_no", "declared_dunum", "holder")
+        return gpd.GeoDataFrame({c: pd.Series(dtype=object) for c in columns}, geometry=[], crs=CRS)
     names = spec["fields"]
     C = gpd.read_file(spec["path"], layer=spec["layer"]).to_crs(CRS)
     if not names.get("id") or names["id"] not in C.columns:
@@ -148,8 +152,9 @@ def piece_id(run, contract_uid, point, area):
     return hashlib.sha1(text.encode()).hexdigest()[:16]
 
 
-def build_fields(run, G, C, min_field_ha):
-    """G: the engine's winter_crops polygons. C: contracts."""
+def build_fields(run, G, C, min_field_ha, known=True):
+    """G: the engine's winter_crops polygons. C: contracts. `known`: False when there is no contracts file at all,
+    so that being outside a contract means nothing."""
     G = G[["comp_id", "class_code", "class", "review_flag", "geometry"]].reset_index(drop=True)
     G["parent_id"] = [f"{run['area']}-{run['year']}-{i}" for i in range(len(G))]
     G = G.set_geometry(polygons_only(G.geometry), crs=G.crs)
@@ -162,7 +167,7 @@ def build_fields(run, G, C, min_field_ha):
     P["cultivated"] = P.class_code.isin(CULTIVATED).astype(int)
     P["is_field"] = ((P.cultivated == 1) & (P.area_ha >= min_field_ha)).astype(int)
     P["irr_auto"] = np.where(P.class_code.isin((1, 2)), "pivot", "")
-    why = [reasons_for(c, f, not i) for c, f, i in zip(P.class_code, P.review_flag, P.inside)]
+    why = [reasons_for(c, f, known and not i) for c, f, i in zip(P.class_code, P.review_flag, P.inside)]
     P["reasons"] = [",".join(w) for w in why]
     P["certainty"] = ["review" if (w and ok) else "auto" for w, ok in zip(why, P.is_field)]
     points = P.geometry.representative_point()
@@ -290,6 +295,7 @@ def prepare(cfg, say=print):
             keep.append(r)
     runs = sorted(keep, key=lambda r: (r["year"], r["season"], r["area"]))
 
+    known = bool(cfg["contracts"]["path"])
     C = with_holder_names(load_contracts(cfg))
     nahiyas = load_admin(cfg, "nahiya_adm3")[["adm3_name", "adm3_name1", "adm2_name", "adm2_name1", "geometry"]]
     river = gpd.read_file(cfg["river"]).to_crs(CRS)
@@ -301,10 +307,11 @@ def prepare(cfg, say=print):
         aoi = shapes[r["run"]]
         area = aoi if aoi is not None else shapely.box(*G.total_bounds)
         C_run = C.iloc[sorted(C.sindex.query(area, predicate="intersects"))].reset_index(drop=True)
-        P = build_fields(r, G, C_run, float(cfg["min_field_ha"]))
+        P = build_fields(r, G, C_run, float(cfg["min_field_ha"]), known)
         checks.extend(check_areas(r, P))
         fields.append(P)
-        states.append(contract_state(r, G, C_run, aoi))
+        if known:
+            states.append(contract_state(r, G, C_run, aoi))
         say(f"  {len(G)} polygons -> {len(P)} pieces, {len(C_run)} contracts in the area")
 
     P = gpd.GeoDataFrame(pd.concat(fields, ignore_index=True), crs=CRS)
@@ -315,15 +322,15 @@ def prepare(cfg, say=print):
     if not P.uid.is_unique:
         P["uid"] = P.uid + np.where(P.uid.duplicated(), "-" + P.groupby("uid").cumcount().astype(str), "")
 
-    S = pd.concat(states, ignore_index=True)
-    CS = gpd.GeoDataFrame(S.merge(C, on="contract_uid", how="left"), geometry="geometry", crs=CRS)
-    sample = bool(CS.is_sample.any())
-    contracts_file = "contracts_sample.gpkg" if sample else "contracts.gpkg"
-    CS = place_names(CS, nahiyas, {})
-
     os.makedirs(cfg["data_dir"], exist_ok=True)
     _write(P, cfg["data_dir"], "fields.gpkg", "fields")
-    _write(CS, cfg["data_dir"], contracts_file, "contracts")
+    contracts_file, sample, n_contracts = "", False, 0
+    if known:
+        S = pd.concat(states, ignore_index=True)
+        CS = gpd.GeoDataFrame(S.merge(C, on="contract_uid", how="left"), geometry="geometry", crs=CRS)
+        sample, n_contracts = bool(CS.is_sample.any()), int(len(CS))
+        contracts_file = "contracts_sample.gpkg" if sample else "contracts.gpkg"
+        _write(place_names(CS, nahiyas, {}), cfg["data_dir"], contracts_file, "contracts")
 
     images = {}
     for r in runs:
@@ -339,6 +346,7 @@ def prepare(cfg, say=print):
         "made": dt.datetime.now().isoformat(timespec="seconds"),
         "fields_file": "fields.gpkg",
         "contracts_file": contracts_file,
+        "contracts_source": cfg["contracts"]["path"],      # the plugin prepares again when this changes
         "sample_names": sample,
         "min_field_ha": float(cfg["min_field_ha"]),
         "runs": [dict({k: r[k] for k in ("run", "area", "year", "season", "image_start", "image_end", "finished")},
@@ -350,7 +358,7 @@ def prepare(cfg, say=print):
             "to_review": int((P.certainty == "review").sum()),
             "cultivated_ha": round(float(P[P.cultivated == 1].area_ha.sum()), 1),
             "cultivated_outside_ha": round(float(P[(P.cultivated == 1) & (P.inside == 0)].area_ha.sum()), 1),
-            "contracts": int(len(CS)),
+            "contracts": n_contracts,
         },
         "area_check": checks,
     }

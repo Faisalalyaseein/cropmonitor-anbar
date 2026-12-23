@@ -37,7 +37,7 @@ def _field(uid, r, label, min_field_ha):
         shown = "محور (مدخل)"                                     # a person says it is a pivot, the crop is not entered yet
     area = float(r["area_ha"])
     text = lambda v: "" if v is None or (isinstance(v, float) and v != v) else str(v)
-    return {"uid": uid, "map_class": shown, "class_code": cls, "crop": label["crop"] if label else "",
+    return {"piece_no": uid[-7:].upper(), "uid": uid, "map_class": shown, "class_code": cls, "crop": label["crop"] if label else "",
             "irrigation": IRRIGATION.get(irr, irr), "planted": int(planted), "area_dunum": round(area * 4, 3),
             "is_field": int(planted and area >= min_field_ha) if decided else int(r["is_field"]),
             "review": int(not decided and r["certainty"] == "review"), "entered": int(label is not None),
@@ -80,7 +80,7 @@ def export(cfg, out, edits_db=None, say=print):
     temporary = out + ".part.gpkg"
     if os.path.exists(temporary):
         os.remove(temporary)
-    for name, frame in (("fields", fields), ("contracts", contracts)):
+    for name, frame in (("fields", fields),) + ((("contracts", contracts),) if len(contracts) else ()):
         frame.to_file(temporary, layer=name, driver="GPKG", engine="pyogrio",
                       geometry_type="MultiPolygon", promote_to_multi=True)
     pyogrio.write_dataframe(pd.DataFrame(about, columns=["key", "value"]), temporary, layer="about", driver="GPKG")

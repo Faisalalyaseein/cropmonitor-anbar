@@ -7,6 +7,9 @@ import pytest
 from shapely.geometry import Point
 
 from conftest import CRS, X, Y
+from dashboard.prepare.build import load_config, prepare
+from dashboard.server.data import Data
+from dashboard.server.edits import Edits
 from dashboard.server.shapes import Shapes
 from test_accounts import people  # noqa: F401  (a server with a viewer, an admin and a super admin)
 from test_edits import editor, entered, label  # noqa: F401
@@ -158,3 +161,54 @@ def test_the_geopackage_copy_follows(editor):
     post(editor, "/api/undo", {})
     post(editor, "/api/undo", {})
     assert len(pyogrio.read_dataframe(path, layer="edited_fields")) == 0
+
+
+def test_a_preview_shows_the_result_and_saves_nothing(editor):
+    a = find(editor, 12, "a")
+    status, _, seen = shape(editor, {"tool": "cut", "line": [at(200, -50), at(200, 350)], "uids": [a], "preview": True})
+    assert status == 200 and [x["id"] for x in seen["removed"]] == [a] and seen["warnings"] == []
+    assert sorted(round(f["properties"]["ha"]) for f in seen["added"]["features"]) == [6, 6]
+    assert entered(editor)["shapes"]["removed"] == [] and a in pieces(editor)
+    looker = cookie_of(editor, "looker")
+    assert shape(editor, {"tool": "cut", "line": [at(200, -50), at(200, 350)], "preview": True}, cookie=looker)[0] == 403
+
+
+def test_a_preview_warns_where_the_detection_saw_no_pivot(editor):
+    seen = shape(editor, {"tool": "circle", "size": 50, "centre": at(200, 150), "preview": True})[2]
+    assert any("ما شاف محور" in w for w in seen["warnings"])
+
+
+def test_a_saved_change_says_what_made_it_and_how_the_person_knew(editor):
+    shape(editor, {"tool": "circle", "size": 50, "centre": at(200, 150), "source": "زيارة ميدانية", "confidence": "أكيد"})
+    added = entered(editor)["shapes"]["added"]["features"]
+    pivot = next(f["properties"] for f in added if f["properties"]["pv"])
+    assert (pivot["ed"], pivot["src"]) == ("circle", "زيارة ميدانية") and pivot["at"] and pivot["who"]
+    assert all(f["properties"]["ed"] == "circle" for f in added)
+
+
+def test_a_drawn_pivot_can_be_moved_without_leaving_a_second_one(editor):
+    shape(editor, {"tool": "circle", "size": 50, "centre": at(200, 150)})
+    first = next(uid for uid, p in pieces(editor).items() if p.get("pv"))
+    before = planted(editor)
+    status, _, answer = shape(editor, {"tool": "circle", "size": 50, "centre": at(215, 150), "replace": first})
+    assert status == 200, answer
+    round_ones = [uid for uid, p in pieces(editor).items() if p.get("pv")]
+    assert len(round_ones) == 1 and round_ones[0] != first and first not in pieces(editor)
+    assert planted(editor) == pytest.approx(before, abs=.5)
+    assert shape(editor, {"tool": "circle", "size": 50, "centre": at(200, 150), "replace": "nope"})[0] == 400
+    assert post(editor, "/api/undo", {})[0] == 200 and first in pieces(editor)
+
+
+def test_shapes_work_without_a_contracts_file(world):
+    """The same tools on data prepared with no contracts at all."""
+    cfg = load_config(world / "dashboard.json")
+    cfg["contracts"]["path"] = ""
+    prepare(cfg, say=lambda *_: None)
+    data = Data(cfg)
+    edits = Edits(str(world / "edits.sqlite"), cfg["crops"], data.pieces, data.contract_ids)
+    shapes = Shapes(data, edits, data.pivot_sizes, data.manifest["min_field_ha"])
+    big = data.frame.sort_values("area_ha").uid.iat[-1]
+    line = [at(200, -50), at(200, 350)]
+    done = shapes.apply(dict(SEASON, tool="cut", line=line, uids=[big]), "tester")
+    assert done["removed"] == 1 and len(done["added"]) == 2
+    assert all(not r["contract_uid"] and "outside" not in (r["reasons"] or "") for r in shapes.added.values())

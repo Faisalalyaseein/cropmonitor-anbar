@@ -330,7 +330,8 @@ class Panel(QDockWidget):
         self.dashboard = DashboardLink(self)
         self.btn_dash = QPushButton(); self.btn_dash.clicked.connect(self.dashboard.open)
         self.btn_dash_load = QPushButton(); self.btn_dash_load.clicked.connect(self.dashboard.load)
-        r3.addWidget(self.btn_dash); r3.addWidget(self.btn_dash_load); d.addLayout(r3)
+        self.btn_dash_contracts = QPushButton(); self.btn_dash_contracts.clicked.connect(self.dashboard.choose_contracts)
+        r3.addWidget(self.btn_dash); r3.addWidget(self.btn_dash_load); r3.addWidget(self.btn_dash_contracts); d.addLayout(r3)
         self.lbl_dash = QLabel(); self.lbl_dash.setWordWrap(True); self.lbl_dash.setStyleSheet("color:gray;")
         self.lbl_dash.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse); self.lbl_dash.hide(); d.addWidget(self.lbl_dash)
         lay.addWidget(self.g_dash)
@@ -389,6 +390,7 @@ class Panel(QDockWidget):
         self.btn_plan.setText(t("btn_plan")); self.btn_run.setText(t("btn_run")); self.btn_stop.setText(t("btn_stop"))
         self.lbl_pick.setText(t("res_pick")); self.btn_load.setText(t("res_load")); self.btn_open.setText(t("res_open")); self.btn_refresh.setText(t("res_refresh")); self.btn_report.setText(t("res_report")); self.btn_report.setToolTip(self._tip("tip_report")); self.btn_print.setText(t("res_print")); self.btn_print.setToolTip(self._tip("tip_print")); self.btn_farmmap.setText(t("res_farmmap")); self.btn_farmmap.setToolTip(self._tip("tip_farmmap")); self.btn_update_run.setText(t("btn_update_run")); self.btn_update_run.setToolTip(self._tip("tip_update_run")); self._show_stale()
         self.g_dash.setTitle(t("dash_title")); self.btn_dash.setText(t("dash_open")); self.btn_dash.setToolTip(self._tip("tip_dash_open")); self.btn_dash_load.setText(t("dash_load")); self.btn_dash_load.setToolTip(self._tip("tip_dash_load"))
+        self.btn_dash_contracts.setText(t("dash_contracts")); self.btn_dash_contracts.setToolTip(self._tip("tip_dash_contracts"))
         self.lbl_draft.setText(t("draft_banner")); self.txt_help.setHtml(f"<div dir='{'rtl' if ar else 'ltr'}'>{t('help_text')}</div>")
         self._env_text(); self._show_summary()
         if self._status_fn:                    # the status and the current-action lines are re-written in the new language
