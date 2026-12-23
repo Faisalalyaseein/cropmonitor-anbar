@@ -21,7 +21,7 @@ DEFAULTS = {
     "download": {"max_dates": 8, "truecolor": False, "offline": False},   # max_dates: clearest days read per block (quick mode = 3); truecolor: also build a true-colour image; offline: never download, analyse only the blocks already cached
     "season": "winter",           # winter or summer: only changes labels and the summary text; the dates and the January reference are set by the windows
     "smart_skip": {               # optional second way to choose blocks: skip places with no farming. mode off (default), preview (scan and list only, nothing downloaded) or on
-        "mode": "off", "river": None, "river_km": 20, "keep_polygon": None, "skip_polygon": None,
+        "mode": "off", "farms_only": False, "river": None, "river_km": 20, "keep_polygon": None, "skip_polygon": None,
         "scan_dates": 2, "ndvi": 0.3, "min_compact_cells": 1, "min_valid_pct": 50},
     "farms": None,                # optional {"path": ..., "layer": ..., "name_field": ...}: count pivots per farm
     "contracts": None,            # optional {"path": ..., "layer": ...}
@@ -109,6 +109,10 @@ def validate(d) -> list:
     ss = d["smart_skip"]
     if ss.get("mode") not in ("off", "preview", "on"):
         out.append("smart_skip.mode must be off, preview or on")
+    if not isinstance(ss.get("farms_only"), bool):
+        out.append("smart_skip.farms_only must be true or false")
+    elif ss["farms_only"] and ss.get("mode") != "off" and not (d.get("farms") or d.get("contracts")):
+        out.append("smart_skip.farms_only needs a farms or contracts layer")
     if ss.get("ndvi") not in (0.25, 0.3, 0.35):
         out.append("smart_skip.ndvi must be 0.25, 0.3 or 0.35")
     if not isinstance(ss.get("scan_dates"), int) or not 1 <= ss["scan_dates"] <= 4:

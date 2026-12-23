@@ -77,11 +77,12 @@ def make_plan(cfg, fresh: bool = False) -> Plan:
             dec = {b: {"action": "skip" if b in fz["skipped"] else "keep", "reason": fz["skipped"].get(b) or fz["kept"].get(b, "kept"), "scan": ({"status": "ok", **fz["scans"][b]} if b in fz.get("scans", {}) else None)} for b in ids}
         else:
             dec = prescan.classify(cfg, ids, w0, man)
-        smart = dict(prescan.summary(dec, ss["mode"]), decisions=dec)
+        smart = dict(prescan.summary(dec, ss["mode"]), decisions=dec, farms_only=bool(ss.get("farms_only")))
         if ss["mode"] == "on":
             ids = [b for b in ids if dec[b]["action"] != "skip"]
             if not ids:
-                raise ValueError("Every block of this area looks empty in these dates, so nothing is left to analyse. Use the 'show only' mode to see the list, or turn the option off.")
+                raise ValueError("No block of this area touches the farm layer, so nothing is left to analyse. Choose another farm layer or turn the option off." if ss.get("farms_only")
+                                 else "Every block of this area looks empty in these dates, so nothing is left to analyse. Use the 'show only' mode to see the list, or turn the option off.")
     def mb_for(level):
         for prod in SIZE_REFERENCE[level]:          # the product that matches the level best (basic: ndvi_peak first), not a mixture
             st = man.stats(prod)

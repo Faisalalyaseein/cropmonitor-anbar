@@ -1,4 +1,4 @@
-"""Shapes that a person draws over the detected fields: a pivot circle, a cut along a line, a merge.
+"""Shapes that a person draws over the detected fields: a pivot circle, a cut along a line, a merge, a new piece.
 
 The prepared fields are never written. An operation says which pieces it takes away and which new ones it puts in their
 place; what is shown is the prepared pieces with the saved operations replayed in order. A line only divides the pieces
@@ -14,12 +14,14 @@ import uuid
 
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 import shapely
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
 from scipy.signal import fftconvolve
 from shapely.ops import split
 
+from . import newcontract
 from .accounts import Refused
 from .data import FIELD_COLUMNS, features
 from .edits import CONFIDENCE, SOURCES
@@ -29,6 +31,10 @@ DUNUM_M2 = 2500.0
 SMALL_M2 = 500.0              # 0.2 dunum: a smaller remainder joins its neighbour instead of becoming a field
 MERGE_GAP_M = 20.0            # a path or a canal between two parts of one field
 CROP_CLASSES = (1, 2, 3)
+DRAWN = 12                    # drawn by a person where nothing was detected: not counted until a class is entered
+CUTTABLE = CROP_CLASSES + (DRAWN,)
+MAX_DRAW_M2 = 2000 * 10000.0
+MAX_DRAW_AWAY_M = 10000.0      # farther than this from every detected piece: outside what was analysed
 NEIGHBOUR = 0.25              # a circle covering less of a field than this has only grazed a neighbour
 MAX_TARGETS = 500
 MAX_LINE_POINTS = 200
@@ -103,7 +109,7 @@ def circle(pieces, centre, size, min_field_ha, replace=None):
     pivot = "drawn-" + uuid.uuid4().hex[:12]
     removed, added, came_from, groups = [], [], {}, {}
     for uid, r in pieces.items():
-        if r["class_code"] not in CROP_CLASSES or (r.get("pivot_size") and uid != replace) or not r["geometry"].intersects(disc):
+        if r["class_code"] not in CUTTABLE or (r.get("pivot_size") and uid != replace) or not r["geometry"].intersects(disc):
             continue
         covered = sum(p.area for p in polygons(r["geometry"].intersection(disc)))
         if covered < SMALL_M2:
@@ -115,7 +121,7 @@ def circle(pieces, centre, size, min_field_ha, replace=None):
             # a field the circle only grazes is a neighbour and stays what it was (it may be a pivot itself);
             # a field that is largely inside was the pivot plus what grew beside it, and that rest is no pivot
             beside = uid == replace or covered >= NEIGHBOUR * r["geometry"].area
-            changes = {"class_code": 3, "class": "field", "irr_auto": "", "parent_id": None,
+            changes = {"class_code": DRAWN if r["class_code"] == DRAWN else 3, "class": "field", "irr_auto": "", "parent_id": None,
                        "reasons": reasons([r], drop=("pivot_probable",))} if beside else \
                       {"parent_id": r["parent_id"] if r["class_code"] in (1, 2) else None}
             for part in without_crumbs(outside):
@@ -187,7 +193,7 @@ def cut(pieces, line, targets, min_field_ha):
     removed, added, came_from = [], [], {}
     for uid in targets or list(pieces):
         r = pieces[uid]
-        if r["class_code"] not in CROP_CLASSES or not r["geometry"].intersects(line):
+        if r["class_code"] not in CUTTABLE or not r["geometry"].intersects(line):
             continue
         parts, divided = [], False
         for polygon in polygons(r["geometry"]):
@@ -223,11 +229,63 @@ def merge(pieces, targets, min_field_ha):
             raise Refused(f"القطع متباعدة (أكثر من {MERGE_GAP_M:.0f} متر)")
         reached += near
         rest = [r for r in rest if not any(r is x for x in near)]
-    largest = max(records, key=lambda r: r["area_ha"])
+    largest = max(records, key=lambda r: (r["class_code"] in CROP_CLASSES, r["area_ha"]))      # detected green wins over a drawing
     new = piece(largest, shapely.union_all([r["geometry"] for r in records]), min_field_ha, reasons=reasons(records),
                 parent_id=largest["parent_id"] if largest["class_code"] in (1, 2) else None,
                 dist_river_m=min(r["dist_river_m"] for r in records))
     return list(targets), [new], {new["uid"]: list(targets)}
+
+
+def draw(pieces, ring, contracts, nahiyas, river, min_field_ha):
+    """A new piece where the detection missed ground. What already belongs to a piece stays with it, so nothing is
+    counted twice; the rest is cut at the contract boundaries like the detected fields."""
+    outline = shapely.Polygon(ring)
+    if not outline.is_valid:
+        raise Refused("خطوط الرسم تعبر بعضها. ارسم الحدود بالترتيب حول الأرض")
+    if outline.area < SMALL_M2:
+        raise Refused("الرسم صغير هواي")
+    if outline.area > MAX_DRAW_M2:
+        raise Refused("الرسم كبير هواي. قسمه لأكثر من رسم")
+    records = list(pieces.values())
+    if not records:
+        raise Refused("ما أكو نتائج لهاي السنة وهذا الموسم")
+    tree = shapely.STRtree([r["geometry"] for r in records])
+    if records[tree.nearest(outline)]["geometry"].distance(outline) > MAX_DRAW_AWAY_M:
+        raise Refused("المكان برا المناطق المحللة")
+    rest = outline
+    for i in tree.query(outline, predicate="intersects"):
+        rest = rest.difference(records[i]["geometry"])
+    free = [p for p in polygons(rest) if p.area >= SMALL_M2]
+    if not free:
+        raise Refused("المكان مغطى بقطع موجودة. اضغط على القطعة حتى تصنفها، أو قصها إذا تحتاج")
+    parts = []                                                 # (contract row or None, polygon)
+    for part in free:
+        for row in contracts.itertuples():
+            if not row.geometry.intersects(part):
+                continue
+            parts += [(row, p) for p in polygons(part.intersection(row.geometry)) if p.area >= SMALL_M2]
+            part = part.difference(row.geometry)
+        parts += [(None, p) for p in polygons(part) if p.area >= SMALL_M2]
+    added = []
+    for row, geom in parts:
+        near = records[tree.nearest(geom)]
+        inner = geom.representative_point()
+        outside = row is None
+        changes = {"class_code": DRAWN, "class": "drawn", "irr_auto": "", "parent_id": None, "review_flag": "",
+                   "comp_id": None, "pivot_size": None, "green_ha": None, "beside": False,
+                   "contract_uid": "" if outside else row.contract_uid, "inside": int(not outside),
+                   "parent_inside_pct": 0.0 if outside else 100.0, "status": None if outside else row.status,
+                   "sector_no": None if outside else row.sector_no, "sector_name": None if outside else row.sector_name,
+                   "parcel_no": None if outside else row.parcel_no,
+                   "reasons": "",
+                   "dist_river_m": round(float(shapely.distance(geom, river)), 1)}
+        place = nahiyas[nahiyas.intersects(inner)]
+        if len(place):
+            found = place.iloc[0]
+            changes.update(nahia=found["adm3_name"], nahia_ar=found["adm3_name1"],
+                           qadaa=found["adm2_name"], qadaa_ar=found["adm2_name1"])
+        added.append(piece(near, geom, min_field_ha, **changes))
+    return added
 
 
 # ---------- the saved operations ----------
@@ -257,6 +315,9 @@ class Shapes:
         self.base = {r["uid"]: r for r in data.frame.to_dict("records")}
         self.runs = {r["run"]: r for r in data.manifest["runs"]}
         self.folder = os.path.dirname(os.path.abspath(edits.path))
+        self.anbar = shapely.union_all(data.nahiyas.geometry.values).buffer(500)
+        edits.source_numbers = {uid: str(number) for uid, number in zip(data.contracts.contract_uid, data.contracts.contract_no)
+                                if isinstance(number, str) and number}
         self.lock = threading.Lock()                          # one drawing operation at a time
         self.refresh()
 
@@ -272,10 +333,20 @@ class Shapes:
         current, pivots, orphaned = dict(self.base), {}, 0
         how = {}                                              # drawn piece -> the operation that made it
         ever = {}
+        contracts = {c["batch"]: dict(c, geometry=shapely.from_wkb(c["geom"])) for c in self.edits.new_contracts()}
         for op in self.edits.shape_ops():
             for r in op["added"]:
                 ever[r["uid"]] = r
-            if not all(uid in current for uid in op["removed"]):
+            if not all(uid in current for uid in op["removed"]) or not all(r["run"] in self.runs for r in op["added"]):
+                if op["tool"] == "contract" and op["batch"] in contracts:     # new engine results: cut them again
+                    removed, added, _ = newcontract.split(current, contracts[op["batch"]], self.min_field_ha, piece, polygons,
+                                                          without_crumbs, SMALL_M2, fixed=True)
+                    for uid in removed:
+                        del current[uid]
+                    current.update({r["uid"]: r for r in added})
+                    ever.update({r["uid"]: r for r in added})
+                    how.update({r["uid"]: {"ed": "contract", "at": op["at"], "who": op["by"], "src": ""} for r in added})
+                    continue
                 orphaned += 1                                 # a new engine run no longer has what this was drawn on
                 continue
             for uid in op["removed"]:
@@ -291,6 +362,14 @@ class Shapes:
         self.added = {uid: r for uid, r in current.items() if uid not in self.base}
         self.pivots = [p for key, p in pivots.items() if key in alive]
         self.orphaned = orphaned
+        self.contracts = list(contracts.values())
+        self.contract_rows = newcontract.rows(self.contracts, current, self.data.manifest["runs"], self.data.nahiyas,
+                                              CROP_CLASSES)
+        status = {(r["contract_uid"], r["run_area"], r["year"], r["season"]): r["status"] for r in self.contract_rows}
+        for r in current.values():                            # the pieces under an added contract carry its state
+            if isinstance(r["contract_uid"], str) and r["contract_uid"].startswith("new-"):
+                r["status"] = status.get((r["contract_uid"], r["run_area"], int(r["year"]), r["season"]))
+        self.edits.contracts = set(self.data.contract_ids) | {c["uid"] for c in self.contracts}
         places = {uid: place for uid, place in self.data.pieces.items() if uid in current}
         places.update({uid: self._place(r) for uid, r in self.added.items()})
         self.edits.pieces = places
@@ -313,7 +392,85 @@ class Shapes:
     def state(self):
         """What the page needs to show the drawn shapes over the prepared ones."""
         return {"removed": [uid for uid in self.base if uid not in self.current],
-                "added": self._geojson(list(self.added.values())), "pivots": self.pivots, "orphaned": self.orphaned}
+                "added": self._geojson(list(self.added.values())), "pivots": self.pivots, "orphaned": self.orphaned,
+                "contracts": self._contracts_geojson()}
+
+    def _contracts_geojson(self):
+        if not self.contract_rows:
+            return {"type": "FeatureCollection", "features": []}
+        columns = dict(newcontract.COLUMNS, **newcontract.ADDED)
+        return json.loads(features(newcontract.frame_of(self.contract_rows), columns, simplify=0.0))
+
+    # ---------- a contract added by hand ----------
+    def locate(self, body):
+        """A place typed as coordinates, or clicked on the map, in every form."""
+        if "lat" in body:
+            point = newcontract.to_points("ll", [[body.get("lat"), body.get("lng")]]).iloc[0]
+        else:
+            point = newcontract.to_points(body.get("crs"), [[body.get("x"), body.get("y")]]).iloc[0]
+        return newcontract.describe(point, self.anbar)
+
+    def _contract_plan(self, body):
+        """The outline and what is around it. Nothing is saved, and no details are needed yet."""
+        if not len(self.data.contracts):
+            raise Refused("أضف ملف العقود أولاً (زر «ملف العقود» بـ QGIS)")
+        outline = newcontract.outline_of(body.get("crs"), body.get("points"))
+        if not self.anbar.intersects(outline.representative_point()):
+            raise Refused("المكان برا الأنبار. تأكد من الزون (38N أو 37N) ومن ترتيب X و Y")
+        frames = [self.data.contracts.drop_duplicates("contract_uid")]
+        if self.contracts:
+            frames.append(newcontract.frame_of([{"contract_uid": c["uid"], "sector_no": c["sec"], "parcel_no": c["par"],
+                                                 "geometry": c["geometry"]} for c in self.contracts]))
+        share, others = newcontract.overlaps(outline, frames)
+        if share > newcontract.TAKEN:
+            o = others[0]
+            raise Refused(f"هذا المكان مسجل أصلاً بعقد (مقاطعة {o['sec'] or 'غير مسجلة'}، قطعة {o['par'] or 'غير مسجلة'})")
+        return outline, share, others
+
+    def contract_preview(self, body):
+        with self.lock:
+            outline, share, others = self._contract_plan(body)
+            place = newcontract.place_of(outline, self.data.nahiyas)
+            warnings = []
+            if share > 0.05:
+                who = "، ".join(f"قطعة {o['par'] or '؟'} ({o['share']}%)" for o in others)
+                warnings.append(f"{share:.0%} من المساحة فوق عقود موجودة: {who}. الأرض المشتركة تبقى للعقد القديم")
+            attrs = body.get("attrs") if isinstance(body.get("attrs"), dict) else {}
+            par, sec = str(attrs.get("par") or "").strip(), str(attrs.get("sec") or "").strip()
+            if par:
+                C = self.data.contracts
+                same = C[(C.parcel_no.astype(str).str.replace(r"\.0$", "", regex=True) == par) & (C.nahia == place["nahia"])]
+                if sec:
+                    same = same[same.sector_no.astype(str).str.split(" ").str[0].str.replace(r"\.0$", "", regex=True) == sec]
+                if len(same):
+                    warnings.append(f"أكو {same.contract_uid.nunique()} عقد بنفس رقم القطعة"
+                                    + (" والمقاطعة" if sec else "") + " بهاي الناحية. تأكد إنه مو مسجل")
+            corners = gpd.GeoSeries([outline], crs=CRS).to_crs(4326).iloc[0]
+            return {"geometry": json.loads(shapely.to_geojson(corners)), "dunum": round(outline.area / DUNUM_M2, 1),
+                    "nahia_ar": place["nahia_ar"], "qadaa_ar": place["qadaa_ar"], "warnings": warnings}
+
+    def contract_add(self, body, by):
+        with self.lock:
+            outline, _, _ = self._contract_plan(body)
+            contract = dict(newcontract.attributes(body.get("attrs")), uid=newcontract.new_id(), geometry=outline)
+            if self.edits.number_owner(contract["number"]):
+                raise Refused(f"رقم العقد {contract['number']} مسجل لعقد آخر. الرقم الرسمي ما يتكرر")
+            removed, added, came_from = newcontract.split(self.current, contract, self.min_field_ha, piece, polygons,
+                                                          without_crumbs, SMALL_M2)
+            geom, attrs = newcontract.stored(contract)
+            self.edits.save_shape("contract", removed, [stored(r) for r in added], None, came_from, by,
+                                  contract=(contract["uid"], geom, attrs))
+            self.refresh()
+            self.export()
+            return contract["uid"]
+
+    def contract_remove(self, uid, by):
+        with self.lock:
+            if not isinstance(uid, str):
+                raise Refused("طلب غير صحيح")
+            self.edits.undo(by, contract=uid)
+            self.refresh()
+            self.export()
 
     def shown(self, body):
         """The pieces of the year and season the page is looking at."""
@@ -377,6 +534,15 @@ class Shapes:
         elif tool == "merge":
             shown = self.current
             removed, added, came_from = merge(shown, self._targets(body.get("uids")), self.min_field_ha)
+        elif tool == "add":
+            ring = self._points(body.get("ring"), 3, MAX_LINE_POINTS)
+            contracts = self.data.contracts
+            contracts = contracts[(contracts.year.astype(str) == str(body.get("year"))) & (contracts.season == body.get("season"))]
+            mine = [r for r in self.contract_rows if str(r["year"]) == str(body.get("year")) and r["season"] == body.get("season")]
+            if mine:
+                contracts = gpd.GeoDataFrame(pd.concat([contracts, newcontract.frame_of(mine)], ignore_index=True), crs=CRS)
+            added = draw(shown, ring, contracts, self.data.nahiyas, self.data.river, self.min_field_ha)
+            removed, came_from = [], {}
         else:
             raise Refused("طلب غير صحيح")
         return tool, shown, removed, added, came_from, pivot
@@ -401,6 +567,13 @@ class Shapes:
                 out.append(f"{tiny} جزء أصغر من {small:g} دونم وما ينعد حقل")
             if not body.get("uids") and len(sources) > 1:
                 out.append(f"الخط يقص {len(sources)} قطع مرة وحدة")
+        if tool == "add":
+            drawn = shapely.Polygon(self._points(body.get("ring"), 3, MAX_LINE_POINTS)).area
+            share = sum(x["area_ha"] for x in added) * 10000.0 / drawn
+            if share < 0.9:
+                out.append(f"{1 - share:.0%} من رسمك فوق قطع موجودة، فانشال منه")
+            if len(added) > 1:
+                out.append(f"يصير {len(added)} قطع، لأن حدود العقود أو القطع الموجودة تقسمه")
         if tool == "merge":
             labels = self.edits.all()[0]
             entered = [labels.get(u) for u in body.get("uids")]

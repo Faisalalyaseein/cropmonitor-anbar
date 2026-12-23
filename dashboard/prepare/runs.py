@@ -38,6 +38,8 @@ def read_run(folder):
         "report": (summary.get("params") or {}).get("report") or {},
         "sources": summary.get("sources") or [],
         "ndvi": ndvi if os.path.isfile(ndvi) else None,
+        "cache_dir": cfg.get("cache_dir") or "",
+        "farm_blocks_only": bool((cfg.get("smart_skip") or {}).get("farms_only") and (cfg.get("smart_skip") or {}).get("mode") == "on"),
     }
 
 

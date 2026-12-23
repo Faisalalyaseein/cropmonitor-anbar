@@ -7,10 +7,11 @@ const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '
 const fmt = n => Math.round(n).toLocaleString('en-US');
 const dunum = ha => ha * 4;                       // the engine's unit: 1 ha = 4 dunum
 
-const CLASSES = {1: 'محور مؤكد', 2: 'محور محتمل', 3: 'خضرة أخرى', 10: 'طحالب على الماء', 11: 'خضرة حضرية'};
+const CLASSES = {1: 'محور مؤكد', 2: 'محور محتمل', 3: 'خضرة أخرى', 10: 'طحالب على الماء', 11: 'خضرة حضرية', 12: 'رسم يدوي'};
 const REASONS = {pivot_probable: 'محور محتمل', near_water: 'قريب من الماء', reed: 'قصب وبردي محتمل', wetland: 'أرض رطبة',
   wadi: 'مسار وادي', evergreen: 'دائم الخضرة', outside: 'خارج العقود'};
 const STATE = {planted: ['مزروع', '#00695C'], partial: ['جزئياً', '#FF8F00'], not_planted: ['غير مزروع', '#D50000']};
+const stateOf = st => STATE[st] || ['غير محلل', '#78909C'];      // a contract added where no run has looked yet
 const MODES = {
   pat: {name: 'لوّن حسب النمط', cats: [['pivot', 'محور', '#1565C0'], ['probable', 'محور محتمل', '#D55E00'],
     ['field', 'خضرة أخرى', '#009E73'], ['other', 'مو محسوبة (طحالب، حضرية، أو مو زرع)', '#9E9E9E']],
@@ -65,16 +66,46 @@ const visibleContracts = () => on('contracts') ? contracts.filter(c => passesCon
 const FAR = 12;                       // below this zoom the fields are drawn without outlines
 const far = () => map.getZoom() < FAR;
 let drawnFar = null;
+let image = '', pictures = {};        // the analysed picture shown under the fields: '', 'tc' or 'ndvi'
 
+/* The dates of the pictures of what is on the screen (they differ from one area to another). */
+function imageDates() {
+  if (!image) { $('#imgdate').textContent = ''; return; }
+  const c = map.getCenter();
+  const all = seasonRuns();
+  const here = all.filter(r => r.bounds && L.latLngBounds(r.bounds).contains(c));
+  const shown = here.length && map.getZoom() >= 10 ? here : all;
+  if (!shown.length) { $('#imgdate').textContent = 'ما أكو صور لهاي السنة وهذا الموسم'; return; }
+  const have = shown.filter(r => image === 'tc' ? r.truecolor : r.ndvi);
+  if (!have.length) {
+    $('#imgdate').textContent = image === 'tc' ? 'ما أكو صورة حقيقية منزلة هنا. شغّل التحليل وخيار الصورة الحقيقية مأشر.' : 'ما أكو صورة NDVI هنا.';
+    return;
+  }
+  const from = have.map(r => r.image_start).sort()[0], to = have.map(r => r.image_end).sort().at(-1);
+  const names = [...new Set(have.map(r => r.name))];
+  $('#imgdate').innerHTML = `<b>Sentinel-2 · ${names.length === 1 ? esc(names[0]) : 'عدة مناطق'}</b><br>من <bdi>${esc(from)}</bdi> إلى <bdi>${esc(to)}</bdi>`
+    + `<br>${image === 'tc' ? 'من أصفى أيام الفترة · ألوان الأرض الساطعة معدلة للعرض' : 'أعلى خضرة خلال الفترة'}${have.length < shown.length ? ' · بعض المناطق بدون صورة' : ''}`;
+}
+function showImage(kind) {
+  $('#over-box').hidden = !kind;
+  image = kind;
+  $$('[data-img]').forEach(b => b.classList.toggle('on', b.dataset.img === kind));
+  for (const [key, layer] of Object.entries(pictures)) key === kind ? layer.addTo(map) : layer.remove();
+  $('#op').hidden = !kind;
+  imageDates(); render();
+}
+
+let over = true;                             // the results stay on top of a picture until the person turns them off
 function fieldStyle(f) {
   const colour = MODES[mode].cats.find(c => c[0] === MODES[mode].of(f.p))[2];
   const review = certOf(f.p) === 'review';
-  if (picked.includes(f)) return {stroke: true, color: '#FFEB3B', weight: 4, dashArray: null, fillColor: colour, fillOpacity: .85};
+  if (picked.includes(f)) return {stroke: true, color: '#FFEB3B', weight: 4, dashArray: null, fillColor: colour, fillOpacity: image && !over ? .25 : .85};
+  if (image && !over) return {stroke: true, color: image === 'ndvi' && colour === '#009E73' ? '#111' : colour, weight: far() ? .5 : review ? 1.4 : 2, dashArray: review ? '5 3' : null, fillColor: colour, fillOpacity: 0};   // the picture must stay readable
   return {stroke: !far(), color: review ? '#111' : '#fff', weight: review ? 1.2 : .7, dashArray: review ? '4 3' : null, fillColor: colour, fillOpacity: far() ? .9 : .72};
 }
 function contractStyle(c) {
   return picked.includes(c) ? {color: '#FFEB3B', weight: 4, fill: false}
-    : {color: STATE[c.p.st][1], weight: far() ? .8 : 1.8, fill: false};
+    : {color: stateOf(c.p.st)[1], weight: far() ? .8 : 1.8, dashArray: c.p.new ? '8 5' : null, fill: false};
 }
 
 function render() {
@@ -107,8 +138,8 @@ function sectorText(p) { return p.sec || p.secn ? `${esc(p.sec || 'بلا رقم
 function contractRows(c) {
   if (!c) return '';
   const p = c.p;
-  return `<dt>القطعة</dt><dd>${esc(p.par)}</dd><dt>صاحب العقد</dt><dd>${esc(p.holder)}</dd>
-    <dt>حالة العقد</dt><dd><i class="dot" style="background:${STATE[p.st][1]}"></i> ${STATE[p.st][0]}، <bdi>${p.pct}%</bdi> مزروع</dd>`;
+  return `<dt>القطعة</dt><dd>${esc(tidy(p.par))}</dd><dt>صاحب العقد</dt><dd>${esc(p.holder) || 'غير مسجل'}</dd>${p.number ? `<dt>رقم العقد</dt><dd><bdi>${esc(p.number)}</bdi></dd>` : ''}${p.file ? `<dt>رقم الإضبارة</dt><dd><bdi>${esc(p.file)}</bdi></dd>` : ''}${p.ifraz ? `<dt>الإفراز</dt><dd><bdi>${esc(p.ifraz)}</bdi></dd>` : ''}${p.farmer ? `<dt>رقم المزارع</dt><dd><bdi>${esc(p.farmer)}</bdi></dd>` : ''}
+    <dt>حالة العقد</dt><dd><i class="dot" style="background:${stateOf(p.st)[1]}"></i> ${stateOf(p.st)[0]}، <bdi>${p.pct}%</bdi> مزروع</dd>`;
 }
 /* ---------- which shape is under a point ---------- */
 function inRing(ring, x, y) {
@@ -178,14 +209,49 @@ function sectionOptions() {
 }
 
 /* ---------- pages ---------- */
+/* The filters that sit behind «فلاتر أكثر»; a chosen one shows as a chip while they are folded away. */
+const MORE_FILTERS = ['#f-sec', '#f-st', '#f-irr', '#f-k', '#f-c'];
+function filterChips() {
+  const open = $('#filters').classList.contains('open');
+  const set = MORE_FILTERS.filter(id => $(id).value);
+  const list = set.map(id => [id, `${$(id).closest('label').firstChild.textContent.trim()}: ${$(id).selectedOptions[0].textContent}`]);
+  if ($('#f-view').checked) list.push(['#f-view', 'المعروض بالخارطة فقط']);
+  $('#chips').innerHTML = open ? '' : list.map(([id, text]) => `<button type="button" data-off="${id}" title="إزالة هذا الفلتر">${esc(text)} ✕</button>`).join('');
+  $('#clear').hidden = !list.length && !['#f-qadaa', '#f-nahia', '#f-in', '#f-crop'].some(id => $(id).value);
+}
+
+/* «عرض» to look, search and print; «شغل» to enter crops and names and to draw. Remembered on this computer. */
+function setMode(work) {
+  working = work;
+  try { localStorage.setItem('cm-mode', work ? 'work' : ''); } catch { /* private window: not remembered */ }
+  $$('[data-mode]').forEach(b => b.classList.toggle('on', (b.dataset.mode === 'work') === working));
+  $('#mode').hidden = me.role === 'viewer';
+  $('#multi').hidden = $('#undo').hidden = $('#shape').hidden = !isAdmin();
+  $('#add-contract').hidden = !isAdmin() || !meta.has_contracts;
+  $('#handover').hidden = !isAdmin();
+  if (!isAdmin()) handToggle(false);
+  if (!isAdmin() && NC.open === 'add') ncPanel('add');
+  $$('[data-area]').forEach(b => { b.hidden = !isAdmin(); });
+  if (!isAdmin() && areaKind) setArea('');
+  $('[data-tab=review]').hidden = !isAdmin();
+  if (!isAdmin()) {
+    if (!$('#t-review').hidden) $('[data-tab=layers]').click();
+    if (tool) setTool('');
+    multi = false; $('#multi').classList.remove('on'); $('#all-shown').hidden = true;
+  }
+  closeCard(); refresh();
+}
+
 function refresh() {
-  if (page === 'map') { render(); reviewPanel(); } else renderStats();
+  filterChips();
+  if (page === 'map') { render(); reviewPanel(); } else if (page === 'reg') renderRegister(); else renderStats();
 }
 function showPage(name) {
   page = name;
   if (name === 'map') corrected = true;          // entering crops always works on the corrected view
   $('#page').hidden = name !== 'map'; $('#stats').hidden = name !== 'stats';
-  $('#users').hidden = name !== 'users'; $('#filters').hidden = name === 'users';
+  $('#users').hidden = name !== 'users'; $('#reg').hidden = name !== 'reg'; $('#filters').hidden = name === 'users' || name === 'reg';
+  $('#nav-reg').classList.toggle('on', name === 'reg');
   $('#nav-users').classList.toggle('on', name === 'users');
   $('#nav-map').classList.toggle('on', name === 'map'); $('#nav-stats').classList.toggle('on', name === 'stats');
   if (tool) setTool('');
@@ -240,15 +306,18 @@ async function start() {
       {maxZoom: 19, maxNativeZoom: 18, attribution: 'Imagery: Esri, Maxar, Earthstar Geographics'}),
     street: L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19, attribution: '© OpenStreetMap contributors'}),
   };
-  const ndvi = L.tileLayer('tiles/ndvi/{year}/{season}/{z}/{x}/{y}.png', {year: $('#year').value, season: $('#season').value,maxZoom: 19, maxNativeZoom: 15, opacity: .7, zIndex: 5,
-    bounds: meta.bounds, attribution: 'NDVI: Sentinel-2 (Copernicus)'});
+  const TILES = 2;                        // raised when the pictures are drawn differently, so a browser's kept copy is not used
+  // year and season are read when a tile is asked for: the two lists are filled after this
+  const analysed = kind => L.tileLayer(`tiles/${kind}/{year}/{season}/{z}/{x}/{y}.png?v=${TILES}-${encodeURIComponent(meta.made)}`, {year: () => $('#year').value, season: () => $('#season').value,
+    maxZoom: 19, maxNativeZoom: 15, zIndex: 5, bounds: meta.bounds, attribution: 'Sentinel-2 (Copernicus)'});
+  pictures = {tc: analysed('tc'), ndvi: analysed('ndvi')};
 
   map.fitBounds(meta.bounds);
   base.sat.addTo(map);
   baseFields = fields = f.features.map(x => shape(x, false));
   contracts = c.features.map(x => shape(x, true));
   shapes = L.layerGroup().addTo(map);
-  applyShapes(entered.shapes); applyRecords(entered.labels); applyHolders(entered.holders);
+  applyShapes(entered.shapes); applyRecords(entered.labels); applyHolders(entered.holders); applyMoves(entered.events); moveKinds = entered.lists.events;
 
   const outlines = () => {                              // the places analysed in the chosen season are drawn stronger
     const analysed = new Set(placesNow().map(p => p.nahia));
@@ -269,29 +338,35 @@ async function start() {
     document.body.classList.add('nocontracts');
     $('#sample').textContent = 'ماكو ملف عقود: داخل العقود وخارجها وحالتها ما محسوبة. أضفه من QGIS: زر «ملف العقود»';
   }
-  if (!meta.ndvi) $('[data-l=ndvi]').disabled = true;
+  for (const kind of ['tc', 'ndvi']) $(`[data-img=${kind}]`).disabled = !meta.runs.some(r => kind === 'tc' ? r.truecolor : r.ndvi);
   title(); legend();
   lastView = map.getBounds();
   $('#msg').hidden = true;
 
   /* events */
   map.on('click', e => {
+    if (areaKind || Date.now() - areaDone < 400) return;
+    if (NC.open === 'add' && NC.picking) return addPoint(e.latlng).catch(err => say(err.message, true));
     if (tool) return toolClick(e.latlng);
     const point = e.containerPoint; clickedAt = e.latlng;
     const hit = visibleFields().find(x => inside(x, e.latlng)) || visibleContracts().find(x => inside(x, e.latlng));
     const add = isAdmin() && (multi || e.originalEvent.ctrlKey || e.originalEvent.metaKey || e.originalEvent.shiftKey);
     saved = ''; reviewing = false;
-    if (add) { if (hit) toggle(hit); } else if (hit) pick([hit], point); else closeCard();
+    const held = e.originalEvent.ctrlKey || e.originalEvent.metaKey || e.originalEvent.shiftKey;
+    if (add && hit) toggle(hit); else if (hit) pick([hit], point); else if (!held) closeCard();      // empty ground closes the card
   });
   map.on('zoomend', () => { if (far() !== drawnFar) render(); });
-  map.on('moveend', () => { if (page !== 'map') return; lastView = map.getBounds(); if (!$('#mtable').hidden) table(); editLabels(); });
+  map.on('moveend', () => { if (page !== 'map') return; lastView = map.getBounds(); if (!$('#mtable').hidden) table(); editLabels(); imageDates(); });
   $$('[name=base]').forEach(r => r.addEventListener('change', () => {
     Object.values(base).forEach(l => l.remove()); if (base[r.value]) base[r.value].addTo(map);
   }));
   $$('[data-l]').forEach(b => b.addEventListener('change', () => {
-    if (b.dataset.l === 'ndvi') b.checked ? ndvi.addTo(map) : ndvi.remove(); else render();
+    render();
   }));
-  $('#op').addEventListener('input', e => ndvi.setOpacity(e.target.value / 100));
+  $$('[data-img]').forEach(b => b.addEventListener('click', () => showImage(b.dataset.img)));
+  $('#over').addEventListener('change', e => { over = e.target.checked; render(); });
+  $('#op').addEventListener('input', e => Object.values(pictures).forEach(l => l.setOpacity(e.target.value / 100)));
+  L.DomEvent.disableClickPropagation($('#imagery')); L.DomEvent.disableScrollPropagation($('#imagery'));
   $('#legend').addEventListener('change', e => {
     if (e.target.id === 'colorby') { mode = e.target.value; hidden.clear(); legend(); }
     else e.target.checked ? hidden.delete(e.target.dataset.cat) : hidden.add(e.target.dataset.cat);
@@ -303,10 +378,10 @@ async function start() {
     hidden.clear(); if (what === 'hide') MODES[mode].cats.forEach(k => hidden.add(k[0]));
     legend(); render();
   });
-  labelEvents(); drawEvents();
+  labelEvents(); drawEvents(); areaEvents();
   const periodChanged = () => {
     periodChoices(); title(); sectionOptions(); closeCard(); if (tool) setTool('');
-    Object.assign(ndvi.options, {year: $('#year').value, season: $('#season').value}); ndvi.redraw();
+    Object.values(pictures).forEach(l => l.redraw()); imageDates();
     const shown = map.hasLayer(extra.admin); extra.admin.remove(); extra.admin = outlines(); if (shown) extra.admin.addTo(map);
     refresh();
   };
@@ -314,6 +389,17 @@ async function start() {
   $('#f-qadaa').addEventListener('change', () => { nahiaOptions(); placeChanged(); });
   $('#f-nahia').addEventListener('change', placeChanged);
   for (const id of ['#f-sec', '#f-in', '#f-st', '#f-irr', '#f-k', '#f-c', '#f-crop', '#f-view']) $(id).addEventListener('change', () => { closeCard(); refresh(); });
+  $('#more').onclick = () => {
+    const open = $('#filters').classList.toggle('open');
+    $('#more').classList.toggle('on', open); $('#more').setAttribute('aria-expanded', open);
+    filterChips(); if (page === 'map') map.invalidateSize();
+  };
+  $('#chips').addEventListener('click', e => {
+    const b = e.target.closest('[data-off]'); if (!b) return;
+    const el = $(b.dataset.off); if (el.type === 'checkbox') el.checked = false; else el.value = '';
+    el.dispatchEvent(new Event('change'));
+  });
+  $$('[data-mode]').forEach(b => b.addEventListener('click', () => setMode(b.dataset.mode === 'work')));
   $('#preset').onclick = () => { $('#f-in').value = 'mostly'; $('#f-irr').value = 'spray'; closeCard(); refresh(); };
   $('#clear').onclick = () => {
     for (const id of ['#f-qadaa', '#f-in', '#f-st', '#f-irr', '#f-k', '#f-c', '#f-crop']) $(id).value = '';
@@ -321,6 +407,12 @@ async function start() {
   };
   $('#nav-stats').onclick = () => showPage('stats');
   $('#nav-map').onclick = () => showPage('map');
+  $('#nav-reg').onclick = () => showPage('reg');
+  $('#nav-reg').hidden = !meta.has_contracts;
+  registerEvents(); sheetEvents(); newContractEvents(); handEvents();
+  if (location.hash.startsWith("#map=") && meta.has_contracts) {       // a link straight to one contract's map
+    showPage("reg"); openSheet(decodeURIComponent(location.hash.slice(5)));
+  }
   $('#nav-users').onclick = () => showPage('users');
   $('#stats').addEventListener('click', statsClick);
   $('#stats').addEventListener('change', e => { if (e.target.id === 'metric') { STATS.metric = e.target.value; renderStats(); } });
@@ -341,6 +433,8 @@ async function start() {
     saved = ''; pick([item], map.latLngToContainerPoint(item.centre));
     $$('#mtable tr').forEach(r => r.classList.toggle('sel', r.dataset.id === item.p.id));
   });
+  let was = ''; try { was = localStorage.getItem('cm-mode'); } catch { /* private window */ }
+  setMode(was === 'work');
   window.dashboard = {map, fields, contracts, visibleFields, visibleContracts};   // for checking by hand
   showPage('stats');
 }

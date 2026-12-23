@@ -27,6 +27,19 @@ FIELD_COLUMNS = {"id": "uid", "k": "class_code", "in": "inside", "f": "is_field"
                  "g": "parent_id", "pin": "parent_inside_pct"}
 
 
+# Sentinel-2's ready-made true colour hits the top of red and green over bright desert, which shows as a flat yellow.
+# Blue keeps its detail there, so for display the bright red and green are taken from it, then everything is darkened.
+def tone(rgb):
+    """(3, rows, cols) true colour as delivered -> what the map shows."""
+    r, g, b = rgb.astype("float32")
+    w = np.clip((r - 215) / 40, 0, 1)
+    r = r * (1 - w) + np.clip(b * 1.30, 215, 255) * w
+    w = np.clip((g - 215) / 40, 0, 1)
+    g = g * (1 - w) + np.clip(b * 1.16, 202, 250) * w
+    out = (np.stack([r, g, b]) / 255) ** 1.35 * np.array([0.90, 0.875, 0.86], "float32")[:, None, None] * 255
+    return np.clip(out, 0, 255).astype("uint8")
+
+
 def colour_table():
     """4 x 256 table: byte value of the NDVI copy -> red, green, blue, alpha."""
     values = LOW + (np.arange(256) - 1) / 254 * (HIGH - LOW)
@@ -71,7 +84,9 @@ class Data:
             contracts = gpd.read_file(os.path.join(self.dir, self.manifest["contracts_file"]))
         else:                                                        # prepared without a contracts file
             columns = ("contract_uid", "status", "cultivated_pct", "area_in_run_ha", "cultivated_ha", "run_area", "year",
-                       "season", "nahia", "holder_name", "is_sample", "parcel_no", "sector_no", "sector_name")
+                       "season", "nahia", "holder_name", "is_sample", "parcel_no", "sector_no", "sector_name", "declared_dunum",
+                       "contract_no", "farmer_no", "division", "contract_type",
+                       "file_no", "ifraz")
             contracts = gpd.GeoDataFrame({c: pd.Series(dtype=object) for c in columns}, geometry=[], crs=32638)
         nahiyas = gpd.read_file(cfg["admin"], layer="nahiya_adm3")
         qadaas = gpd.read_file(cfg["admin"], layer="qadaa_adm2")
@@ -84,21 +99,26 @@ class Data:
         self.contract_ids = set(contracts.contract_uid)
         self.frame = fields
         self.contracts = contracts                                   # as prepared, for the export
+        self.nahiyas = nahiyas.to_crs(32638)                         # a drawn piece is placed with these
+        self.river = shapely.union_all(river.to_crs(32638).geometry.values)
         self.pivot_sizes = cfg["pivot_sizes"]                        # dunum, offered by the circle tool
         self.lut = colour_table()
-        self.images = {}                                              # (year, season) -> its NDVI pictures
+        self.images = {}                                              # (kind, year, season) -> its pictures
         for run in self.manifest["runs"]:
-            if run.get("ndvi"):
-                tif = os.path.join(self.dir, run["ndvi"])
+            for kind, key in (("ndvi", "ndvi"), ("tc", "truecolor")):
+                tif = os.path.join(self.dir, run[key]) if run.get(key) else ""
                 if os.path.isfile(tif):
                     with rasterio.open(tif) as src:
-                        self.images.setdefault((run["year"], run["season"]), []).append((tif, tuple(src.bounds)))
+                        self.images.setdefault((kind, run["year"], run["season"]), []).append((tif, tuple(src.bounds)))
+        for column in ("contract_no", "farmer_no", "division", "contract_type", "file_no", "ifraz"):     # older data
+            if column not in contracts:
+                contracts[column] = ""
         self.json = {
             "meta": json.dumps(self._meta(fields), ensure_ascii=False).encode("utf-8"),
             "fields": features(fields, FIELD_COLUMNS, decimals=4),            # 2 decimals would lose about 10 ha in total
             "contracts": features(contracts, {
                 "id": "contract_uid", "st": "status", "pct": "cultivated_pct", "ha": "area_in_run_ha", "got": "cultivated_ha",
-                "a": "run_area", "y": "year", "s": "season", "n": "nahia", "holder": "holder_name", "sample": "is_sample", "par": "parcel_no", "sec": "sector_no", "secn": "sector_name"}),
+                "a": "run_area", "y": "year", "s": "season", "n": "nahia", "holder": "holder_name", "sample": "is_sample", "cn": "contract_no", "fn": "farmer_no", "fno": "file_no", "ifz": "ifraz", "div": "division", "ct": "contract_type", "par": "parcel_no", "sec": "sector_no", "secn": "sector_name", "dec": "declared_dunum"}),
             "nahiyas": features(nahiyas.to_crs(32638), {"name": "adm3_name", "ar": "adm3_name1", "q": "adm2_name"}),
             "qadaas": features(qadaas.to_crs(32638), {"name": "adm2_name", "ar": "adm2_name1"}),
             "river": features(river.to_crs(32638), {"name": "name"}),
@@ -133,22 +153,33 @@ class Data:
             "sample_names": self.manifest["sample_names"],
             "has_contracts": bool(self.manifest["contracts_file"]),
             "min_field_ha": self.manifest["min_field_ha"],
-            "runs": [{k: r[k] for k in ("run", "area", "year", "season", "image_start", "image_end")} for r in self.manifest["runs"]],
-            "ndvi": bool(self.images),
+            "runs": [self._run_meta(r, fields[fields.run == r["run"]]) for r in self.manifest["runs"]],
             "places": sorted(places, key=lambda p: (p["qadaa_ar"], p["nahia_ar"])),
             "bounds": bounds_latlng(fields),
         }
 
-    def tile(self, year, season, z, x, y):
-        """PNG of one map tile of that year's and season's NDVI image, or None when no image covers it."""
+    def _run_meta(self, run, group):
+        """What the page says about a run's pictures: where it is, its dates, and which pictures there are."""
+        out = {k: run[k] for k in ("run", "area", "year", "season", "image_start", "image_end")}
+        out["partial"] = bool(run.get("farm_blocks_only"))          # ground away from the contracts was not analysed
+        one = len(group) and group.nahia.nunique() == 1
+        out["name"] = (group.nahia_ar.iloc[0] if one else group.qadaa_ar.mode().iloc[0]) if len(group) else run["area"]
+        out["bounds"] = bounds_latlng(group) if len(group) else None
+        out["ndvi"] = bool(run.get("ndvi") and os.path.isfile(os.path.join(self.dir, run["ndvi"])))
+        out["truecolor"] = bool(run.get("truecolor") and os.path.isfile(os.path.join(self.dir, run["truecolor"])))
+        return out
+
+    def tile(self, kind, year, season, z, x, y):
+        """PNG of one map tile of that year's and season's picture (kind: ndvi or tc), or None when none covers it."""
         if not (0 <= z <= 19 and 0 <= x < 2 ** z and 0 <= y < 2 ** z):
             return None
         size = 2 * HALF / 2 ** z
         left, top = -HALF + x * size, HALF - y * size
         right, bottom = left + size, top - size
-        out = np.zeros((256, 256), "uint8")
-        hit = False
-        for tif, (w, s, e, n) in self.images.get((year, season), ()):
+        colour = kind == "tc"
+        out = np.zeros((3 if colour else 1, 256, 256), "uint8")
+        seen = np.zeros((256, 256), bool)
+        for tif, (w, s, e, n) in self.images.get((kind, year, season), ()):
             if right <= w or left >= e or top <= s or bottom >= n:
                 continue
             # the part of the tile this image covers, in tile pixels
@@ -161,14 +192,17 @@ class Data:
             step = size / 256
             with rasterio.open(tif) as src:
                 window = from_bounds(left + col0 * step, top - row1 * step, left + col1 * step, top - row0 * step, src.transform)
-                part = src.read(1, window=window, out_shape=(row1 - row0, col1 - col0), boundless=True, fill_value=0,
-                                resampling=Resampling.nearest)
-            view = out[row0:row1, col0:col1]
-            view[view == 0] = part[view == 0]
-            hit = True
-        if not hit or not out.any():
+                shape = (row1 - row0, col1 - col0)
+                part = src.read(window=window, out_shape=(src.count, *shape), boundless=True, fill_value=0,
+                                resampling=Resampling.bilinear if colour else Resampling.nearest)
+                there = (src.read_masks(1, window=window, out_shape=shape, boundless=True, resampling=Resampling.nearest) > 0
+                         if colour else part[0] > 0)
+            take = there & ~seen[row0:row1, col0:col1]
+            out[:, row0:row1, col0:col1][:, take] = part[:, take]
+            seen[row0:row1, col0:col1] |= take
+        if not seen.any():
             return None
-        rgba = self.lut[:, out]
+        rgba = np.concatenate([tone(out), (seen * 255).astype("uint8")[None]]) if colour else self.lut[:, out[0]]
         with rasterio.io.MemoryFile() as memory:
             with memory.open(driver="PNG", width=256, height=256, count=4, dtype="uint8") as png:
                 png.write(rgba)

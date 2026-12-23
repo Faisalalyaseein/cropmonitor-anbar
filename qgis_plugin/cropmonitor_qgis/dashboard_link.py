@@ -9,8 +9,8 @@ import json
 import os
 import urllib.request
 
-from qgis.core import (Qgis, QgsCategorizedSymbolRenderer, QgsFillSymbol, QgsProject, QgsRendererCategory,
-                       QgsSettings, QgsSingleSymbolRenderer, QgsVectorLayer)
+from qgis.core import (Qgis, QgsCategorizedSymbolRenderer, QgsDataProvider, QgsFillSymbol, QgsProject,
+                       QgsRendererCategory, QgsSettings, QgsSingleSymbolRenderer, QgsVectorLayer, QgsWkbTypes)
 from qgis.PyQt.QtCore import QObject, QProcess, QUrl
 from qgis.PyQt.QtGui import QDesktopServices
 from qgis.PyQt.QtWidgets import QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QLabel, QLineEdit, QMessageBox, QVBoxLayout
@@ -63,20 +63,40 @@ def write_config(results_dir: str, contracts: str = None) -> dict:
     return dict(cfg, _path=path)
 
 
+FROM_RUNS = "runs"           # the contracts are the farm layers the analyses were run with
+PARCEL_COLUMNS = ("parcel_no", "رقم_القطعه", "رقم_القطعة")
+
+
+def run_farms(results_dir: str) -> bool:
+    """True when a finished analysis was given a farm layer (the run keeps its own copy of it)."""
+    return any(os.path.isfile(os.path.join(os.path.dirname(p), "farms_in.gpkg"))
+               for p in glob.glob(os.path.join(glob.escape(results_dir), "*", "run_summary.json")))
+
+
 def contracts_ok(path: str, spec: dict) -> bool:
-    """A GeoPackage that has the contracts layer with its columns (not just any GeoPackage)."""
+    """A GeoPackage of contracts: the cleaned contracts layer, or farm polygons with a parcel number (so that a
+    boundaries file picked by mistake is refused)."""
     if not path or not os.path.isfile(path):
         return False
     layer = QgsVectorLayer(f"{path}|layername={spec.get('layer', '')}", "contracts", "ogr")
-    if not layer.isValid():
-        return False
-    names = {f.name() for f in layer.fields()}
-    return all(v in names for v in (spec.get("fields") or {}).values() if v)
+    if layer.isValid():
+        names = {f.name() for f in layer.fields()}
+        return all(v in names for v in (spec.get("fields") or {}).values() if v)
+    whole = QgsVectorLayer(path, "file", "ogr")
+    for item in (whole.dataProvider().subLayers() if whole.isValid() else []):
+        name = item.split(QgsDataProvider.sublayerSeparator())[1]
+        other = QgsVectorLayer(f"{path}|layername={name}", name, "ogr")
+        if other.isValid() and other.geometryType() == QgsWkbTypes.GeometryType.PolygonGeometry:
+            if any(f.name() in PARCEL_COLUMNS for f in other.fields()):
+                return True
+    return False
 
 
 def find_contracts(spec: dict, results_dir: str) -> str:
     """A usable contracts file that is already at hand: open in this QGIS project, or in a usual place."""
-    places = [layer.source().split("|")[0] for layer in QgsProject.instance().mapLayers().values()]
+    ours = os.path.normcase(os.path.abspath(data_dir())) + os.sep              # our own outputs are not the source
+    places = [p for p in (layer.source().split("|")[0] for layer in QgsProject.instance().mapLayers().values())
+              if not os.path.normcase(os.path.abspath(p)).startswith(ours)]
     folders = [QgsSettings().value("cropmonitor/contracts_dir", ""), data_dir(), os.path.dirname(results_dir),
                os.path.join(code_root(), "db")]
     places += [os.path.join(folder, "agricontract_monitor.gpkg") for folder in folders if folder]
@@ -93,6 +113,12 @@ def is_stale(results_dir: str) -> bool:
         return True
     made = os.path.getmtime(manifest)
     return any(os.path.getmtime(f) > made for f in glob.glob(os.path.join(results_dir, "*", "run_summary.json")))
+
+
+def old_data() -> bool:
+    """True when the data was prepared by an older version (no true-colour pictures, no names from the register)."""
+    manifest = _read_json(os.path.join(data_dir(), "manifest.json"))
+    return bool(manifest) and manifest.get("format", 1) < 5
 
 
 def contracts_changed(contracts: str) -> bool:
@@ -208,8 +234,11 @@ class DashboardLink(QObject):
         """The settings with a usable contracts file, or with none; None when the person closed the question."""
         spec = cfg["contracts"]
         path = spec.get("path", "")
-        if contracts_ok(path, spec):
+        if (path == FROM_RUNS and run_farms(results)) or contracts_ok(path, spec):
             return cfg
+        if run_farms(results):                                # the analysis was given the contracts: nothing to ask
+            self._say("dash_contracts_from_runs")
+            return write_config(results, FROM_RUNS)
         if not path and cfg.get("no_contracts"):
             return cfg                                        # chosen before: not asked again
         found = find_contracts(spec, results)
@@ -253,13 +282,14 @@ class DashboardLink(QObject):
             return
         cfg = write_config(results)
         newer = is_stale(results)
-        if have and not newer and not contracts_changed(cfg["contracts"].get("path", "")):
+        old = old_data()
+        if have and not newer and not old and not contracts_changed(cfg["contracts"].get("path", "")):
             self._account(cfg)                                # nothing to prepare: the contracts file is not needed
             return
         cfg = self._contracts(cfg, results)
         if cfg is None:
             return
-        must = not have or contracts_changed(cfg["contracts"].get("path", ""))
+        must = not have or old or contracts_changed(cfg["contracts"].get("path", ""))
         if must or (newer and QMessageBox.question(self.panel, t("title"), t("dash_update_q")) == YES):
             self._prepare(cfg)
         else:
@@ -381,8 +411,9 @@ def load_corrected(path, iface):
     seasons = sorted({(int(f["year"]), str(f["season"])) for f in QgsVectorLayer(f"{path}|layername=fields", "f", "ogr").getFeatures()},
                      reverse=True) or [(0, "")]
     plan = [(year, season, i == 0, name, title) for i, (year, season) in enumerate(seasons)
-            for name, title in (("contracts", "dash_lyr_contracts"), ("fields", "dash_lyr_fields"))]
-    for year, season, newest, name, title in plan + [(0, "", True, "about", "dash_lyr_about")]:
+            for name, title in (("contracts_by_season", "dash_lyr_contracts"), ("fields", "dash_lyr_fields"))]
+    tables = [(0, "", True, "contract_events", "dash_lyr_events"), (0, "", True, "about", "dash_lyr_about")]
+    for year, season, newest, name, title in plan + tables:
         label = t(title) + (f" · {t('dash_' + season)} {year}" if season else "")
         layer = QgsVectorLayer(f"{path}|layername={name}", label, "ogr")
         if not layer.isValid():
@@ -393,7 +424,7 @@ def load_corrected(path, iface):
             present = sorted({str(f["map_class"]) for f in layer.getFeatures()})
             layer.setRenderer(QgsCategorizedSymbolRenderer("map_class", [
                 QgsRendererCategory(v, _symbol(CLASS_COLOURS.get(v, "#B39DDB")), v) for v in present]))
-        elif name == "contracts":
+        elif name == "contracts_by_season":
             layer.setRenderer(QgsSingleSymbolRenderer(_symbol("0,0,0,0", "#C62828", 0.3)))
         metadata = layer.metadata()
         metadata.setTitle(label)

@@ -24,9 +24,10 @@ const patternOf = p => {                      // what the field is on the map: t
 const certOf = p => decided(p) ? 'done' : p.c;
 const cropKey = p => { const l = labOf(p); return !l || !l.cls ? 'none' : l.cls === 'ANN' ? 'ANN:' + l.crop : l.cls; };
 const cropName = key => key === 'none' ? 'غير مصنّف' : key.startsWith('ANN:') ? key.slice(4) : lists.classes[key] || key;
-const isAdmin = () => me.role !== 'viewer';
+let working = false;                       // «شغل» mode: only then are the entry and drawing tools offered
+const isAdmin = () => me.role !== 'viewer' && working;
 const pieceNo = id => id.slice(-7).toUpperCase();        // the short number shown on the card and on the map
-const SHAPE_CHANGE = {circle: 'باقي بعد المحور', cut: 'قص', merge: 'دمج'};
+const SHAPE_CHANGE = {circle: 'باقي بعد المحور', cut: 'قص', merge: 'دمج', add: 'رسم جديد'};
 
 /* ---------- applying what the server holds ---------- */
 function applyRecords(records) {               // merged into what is known; a null takes the record away
@@ -36,8 +37,11 @@ function applyRecords(records) {               // merged into what is known; a n
 function applyHolders(holders) {
   for (const c of contracts) {
     c.p.holder0 ??= c.p.holder; c.p.sample0 ??= c.p.sample;
-    c.p.holder = holders[c.p.id] || c.p.holder0;
-    c.p.sample = holders[c.p.id] ? 0 : c.p.sample0;
+    const entered = holders[c.p.id] || {};
+    c.p.holder = entered.name || c.p.holder0;
+    c.p.sample = entered.name ? 0 : c.p.sample0;
+    c.p.farmer = entered.farmer || c.p.fn || ''; c.p.number = entered.number || c.p.cn || '';
+    c.p.file = entered.file || c.p.fno || ''; c.p.ifraz = entered.ifraz || c.p.ifz || '';
   }
 }
 
@@ -74,9 +78,10 @@ function contractCard(c) {
       <input name="name" maxlength="100" value="${p.sample ? '' : esc(p.holder)}" placeholder="${p.sample ? 'الاسم الحالي تجريبي' : ''}" autocomplete="off"></label>
     <button>حفظ الاسم</button></form>`;
   return {
-    head: `🔒 عقد، قطعة ${esc(p.par)}`,
-    tiles: [[STATE[p.st][0], 'حالة العقد'], [`<bdi>${fmt(dunum(p.ha))}</bdi> دونم`, 'مساحة العقد بالمنطقة']],
+    head: `🔒 عقد، قطعة ${esc(tidy(p.par))}`,
+    tiles: [[stateOf(p.st)[0], 'حالة العقد'], [`<bdi>${fmt(dunum(p.ha))}</bdi> دونم`, 'مساحة العقد بالمنطقة']],
     body: `<dl><dt>المقاطعة</dt><dd>${sectorText(p)}</dd>${contractRows(c)}<dt>المزروع</dt><dd><bdi>${fmt(dunum(p.got))}</bdi> دونم</dd></dl>
+      ${addedRows(p)}<button type="button" data-sheet="${esc(p.id)}">🖨️ خارطة العقد للطباعة</button>
       ${isAdmin() ? holder + (pieces.length ? `<button type="button" data-pieces="${esc(p.id)}">صنف حقول هذا العقد (${pieces.length})</button>` : '') : ''}
       <p class="note">حدود العقد وبياناته مقفولة. حالة العقد محسوبة آلياً وما تتغير بالتصنيف.</p>`,
   };
@@ -99,7 +104,7 @@ function fieldCard(list) {
     const why = (p.r || '').split(',').filter(Boolean).map(r => `<span class="chip">${REASONS[r] || esc(r)}</span>`).join('');
     if (why && certOf(p) !== 'done') body += `<div class="ct">يحتاج تأكيد لأن:</div><div>${why}</div>`;
   }
-  if (!isAdmin()) body += '<p class="note">للعرض فقط. التصنيف للأدمن.</p>';
+  if (!isAdmin()) body += `<p class="note">${me.role === 'viewer' ? 'للعرض فقط. التصنيف للأدمن.' : 'للتصنيف أو تعديل الشكل اختر «شغل» فوق.'}</p>`;
   else {
     if (asking) body += askRows(list);
     const note = one ? (p.lab && p.lab.note) || '' : '';
@@ -109,7 +114,8 @@ function fieldCard(list) {
       <div class="chips">${Object.entries(lists.classes).filter(([k]) => k !== 'ANN').map(([k, t]) => chip(key === k, `data-cls="${k}"`, t)).join('')}</div>
       <div class="ct">نوع الري</div>
       <div class="chips">${Object.entries(lists.irrigation).map(([k, t]) => chip(irr === k, `data-irr="${k}"`, t, IRRC[k])).join('')}</div>
-      ${one && p.k <= 3 ? '<button type="button" class="edit" data-edit>✏️ تعديل الشكل (قص، دمج، محور)</button>' : ''}
+      ${one && p.k === 12 && !decided(p) ? '<p class="note">قطعة مرسومة: ما تنحسب مزروعة لحد ما تختار صنفها.</p>' : ''}
+      ${one && (p.k <= 3 || p.k === 12) ? '<button type="button" class="edit" data-edit>✏️ تعديل الشكل (قص، دمج، محور)</button>' : ''}
       <details ${$('#card details[open]') ? 'open' : ''}><summary>${esc(entry.source || lists.sources[0])} · ${esc(entry.confidence || lists.confidence[0])} · <bdi>${entry.observed || 'تاريخ الصورة'}</bdi> (غيّر)</summary>
         <label>المصدر<select data-e="source">${option(lists.sources, entry.source)}</select></label>
         <label>الثقة<select data-e="confidence">${option(lists.confidence, entry.confidence)}</select></label>
@@ -178,8 +184,9 @@ function save(change, checked) {
     .catch(err => { saved = err.message; card(); });
 }
 function undo() {
-  send('undo', {}).then(({records, holders, shapes: state}) => {
-    applyRecords(records); applyHolders(holders); if (state) applyShapes(state);
+  send('undo', {}).then(({records, holders, events, shapes: state}) => {
+    applyRecords(records); applyHolders(holders); applyMoves(events); if (state) applyShapes(state);
+    if (page === 'reg') regRows();
     saved = '✓ تراجعنا عن آخر حفظ'; afterChange(); toolBar(); toast(saved); })
     .catch(err => { saved = err.message; card(); toast(err.message); });
 }
@@ -247,6 +254,8 @@ function labelEvents() {
     else if ('irr' in d) save({irr: d.irr});
     else if ('undo' in d) undo();
     else if ('next' in d) { saved = ''; next(); }
+    else if ('sheet' in d) openSheet(d.sheet);
+    else if ('remove' in d) removeClick(b);
     else if ('edit' in d) setTool('cut');          // from the card: change the shape of this field
     else if ('yes' in d) save(asking.change, asking);
     else if ('no' in d) { asking = null; card(); }
@@ -291,6 +300,7 @@ function labelEvents() {
   document.addEventListener('keydown', e => {
     if (tool) return;
     if (e.key === 'Escape') return closeCard();
+    if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ' && isAdmin() && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) { e.preventDefault(); return undo(); }
     if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || e.ctrlKey || e.metaKey || e.altKey || page !== 'map') return;
     const i = +e.key - 1;
     if (picked.length && !picked[0].isContract && i >= 0 && i < lists.crops.length) save({cls: 'ANN', crop: lists.crops[i]});

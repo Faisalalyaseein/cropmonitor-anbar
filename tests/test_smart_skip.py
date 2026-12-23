@@ -202,3 +202,26 @@ def test_offline_runs_ignore_the_option(world):
     cfg = cfg_for(tmp, b)
     cfg.data["download"]["offline"] = True
     assert prescan.prepare(cfg, Fake(KINDS)) is None
+
+
+def test_farm_blocks_only_skips_the_rest_without_a_scan(world):
+    tmp, b = world
+    farms = gpd.GeoDataFrame(geometry=[box(X0 + 2 * BM + 100, Y0 + 100, X0 + 2 * BM + 600, Y0 + 600)], crs=32638)
+    farms.to_file(tmp / "farms.gpkg", layer="farms", driver="GPKG")
+    d = {"cache_dir": str(tmp / "cache"), "work_dir": str(tmp / "work"), "name": "t", "block_m": BM,
+         "boundary": {"path": str(b), "layer": "u", "name_field": "nm", "filter": {}}, "aoi": {"unit": "A"}, "windows": [W],
+         "farms": {"path": str(tmp / "farms.gpkg"), "layer": "farms"}, "smart_skip": {"mode": "on", "farms_only": True}}
+    cfg = config.load(None, d)
+    source = Fake(KINDS)
+    dec = prescan.prepare(cfg, source=source)
+    assert source.reads == []                                     # nothing was looked at
+    assert [k for k, v in sorted(dec.items()) if v["action"] == "keep"] == ["E244N3660"]
+    assert {v["reason"] for v in dec.values() if v["action"] == "skip"} == {"no_farms"}
+    pl = make_plan(cfg, fresh=True)
+    assert pl.blocks == ["E244N3660"] and pl.smart["farms_only"]
+
+
+def test_farm_blocks_only_needs_a_farm_layer():
+    with pytest.raises(ValueError, match="farms_only needs"):
+        config.load(None, {"aoi": {"unit": "A"}, "windows": [W], "smart_skip": {"mode": "on", "farms_only": True}})
+

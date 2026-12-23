@@ -272,7 +272,7 @@ class Panel(QDockWidget):
             op.addWidget(c); c.toggled.connect(self._opts_title)
         op.addWidget(self.chk_offline); self.chk_offline.toggled.connect(self._opts_title)
         self.lbl_smart = QLabel(); self.lbl_smart.setWordWrap(True); self.cmb_smart = QComboBox()
-        for k in ("off", "preview", "on"):
+        for k in ("off", "preview", "on", "farms"):
             self.cmb_smart.addItem("", k)
         op.addWidget(self.lbl_smart); op.addWidget(self.cmb_smart); self.cmb_smart.currentIndexChanged.connect(self._opts_title)
         lay.addWidget(self.g_opts)
@@ -307,8 +307,8 @@ class Panel(QDockWidget):
         if any(c.isChecked() for c in self.chk_x.values()):
             parts.insert(2 if len(parts) >= 2 else len(parts), t("s_extra"))
         sm = self.cmb_smart.currentData() if hasattr(self, "cmb_smart") else "off"
-        if sm in ("on", "preview"):
-            parts.append(t("s_smart" if sm == "on" else "s_smart_preview"))
+        if sm in ("on", "preview", "farms"):
+            parts.append(t({"on": "s_smart", "preview": "s_smart_preview", "farms": "s_smart_farms"}[sm]))
         self.g_opts.setTitle(t("grp_options") + (": " + ", ".join(parts) if parts else ""))
 
     def _results_tab(self):
@@ -372,7 +372,7 @@ class Panel(QDockWidget):
             c.setText(t("x_" + g)); c.setToolTip(self._tip("tipx_" + g))
         self.chk_offline.setText(t("opt_offline"))
         self.lbl_smart.setText(t("opt_smart"))
-        for i, k in enumerate(("smart_off", "smart_preview", "smart_on")):
+        for i, k in enumerate(("smart_off", "smart_preview", "smart_on", "smart_farms")):
             self.cmb_smart.setItemText(i, t(k))
         self.lbl_smart.setToolTip(self._tip("tip_smart")); self.cmb_smart.setToolTip(self._tip("tip_smart"))
         self._opts_title()
@@ -682,6 +682,8 @@ class Panel(QDockWidget):
         fl = self.cmb_farms.currentLayer()
         if fl is not None:
             spec.update(farm_layer=fl, farm_field=self.cmb_farm_field.currentField())
+        elif spec["smart"] == "farms":
+            raise ValueError(t("farms_only_needs_layer"))
         os.makedirs(spec["cache_dir"], exist_ok=True); os.makedirs(spec["results_dir"], exist_ok=True)
         return spec
 
@@ -768,6 +770,9 @@ class Panel(QDockWidget):
         else:
             L.append(t("plan_nothing", m=max(2, p["n_blocks"])))
         sm = p.get("smart")
+        if sm and sm.get("farms_only"):
+            L.append(t("plan_farms_only", kept=sm["n_blocks"] - sm["n_skipped"], n=sm["n_blocks"]))
+            sm = None
         if sm:
             L.append(t("plan_smart", prot=sm["n_protected"], kept=sm["n_scan_kept"], skipped=sm["n_skipped"], verb=t("plan_smart_skipped" if sm["mode"] == "on" else "plan_smart_would"),
                        toscan=sm["n_to_scan"], min=max(1, round(sm["n_to_scan"] * 0.25))))

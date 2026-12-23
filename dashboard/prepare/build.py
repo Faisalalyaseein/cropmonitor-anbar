@@ -7,6 +7,7 @@ Assumptions (all open to change):
   - contract state uses the engine's thresholds (planted >= 50%, partial >= 10%) on the polygons, not on the pixels.
 """
 import datetime as dt
+import glob
 import hashlib
 import json
 import os
@@ -15,9 +16,10 @@ import random
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import pyogrio
 import shapely
 
-from .ndvi import make_copy
+from .ndvi import make_copy, make_truecolor
 from .runs import pick_runs
 
 CRS = 32638
@@ -50,7 +52,7 @@ def load_config(path):
     for key in ("results_dir", "data_dir", "admin", "river"):
         cfg[key] = full(cfg[key])
     path = cfg["contracts"].get("path") or ""           # empty = prepare without contracts
-    cfg["contracts"]["path"] = full(path) if path else ""
+    cfg["contracts"]["path"] = path if path == FROM_RUNS else full(path) if path else ""
     cfg.setdefault("crops", ["حنطة", "شعير", "برسيم وجت", "خضروات", "أخرى"])   # offered on the entry card
     cfg.setdefault("pivot_sizes", [50, 60, 80, 100, 120])                             # dunum, the circle tool
     return cfg
@@ -70,21 +72,149 @@ def polygons_only(geoms):
     return out
 
 
+# contracts.path = FROM_RUNS: use the farm layers the analyses were run with (each run keeps a copy, farms_in.gpkg)
+FROM_RUNS = "runs"
+# how a column of a farm layer may be called (the cleaned contracts file, and the directorate's own Arabic columns)
+ALIASES = {"parcel_no": ("parcel_no", "رقم_القطعه", "رقم_القطعة"),
+           "sector_no": ("sector_no", "رقم_المقاطعة", "رقم_المقاطعه"),
+           "sector_name": ("sector_name", "شهرتها"),
+           "declared_dunum": ("area_declared_dunum", "المساحه_بالدونم", "المساحة_بالدونم")}
+# the directorate's own columns for the person and the numbers; the exact heading may differ a little (see _column)
+REGISTER = {"holder": ("اسم_المتعاقد", "اسم_المزارع", "اسم_الفلاح", "اسم_صاحب_العقد", "صاحب_العقد", "الاسم",
+                       "holder_name", "farmer_name", "contractor_name", "holder"),
+            "contract_no": ("رقم_العقد", "contract_no", "contract_number"),
+            "farmer_no": ("رقم_المزارع", "رقم_الفلاح", "رقم_المتعاقد", "farmer_no", "farmer_number"),
+            "file_no": ("رقم_الاضبارة", "الاضبارة", "رقم_الملف", "file_no", "file_number"),
+            "ifraz": ("الافراز", "رقم_الافراز", "ifraz", "ifraz_no")}
+
+
+def _heading(name):
+    """A column heading without the differences Arabic typing brings: hamza forms, ta marbuta, spaces."""
+    return str(name).strip().lower().translate(str.maketrans("أإآةى", "اااهي", "ـ")).replace(" ", "_")
+
+
+# more of what a contracts file may carry about a contract, shown on its printed map when it is there
+EXTRA = {"division": ("division_raw", "الشعبة", "الشعبة_الزراعية", "division"),
+         "contract_type": ("contract_type_code", "نوع_العقد", "contract_type")}
+
+
+def _column(frame, names):
+    have = {_heading(c): c for c in frame.columns}
+    return next((have[_heading(n)] for n in names if _heading(n) in have), None)
+
+
+def run_farm_layers(results_dir):
+    """(farms_in.gpkg, name column) of every finished run that was given a farm layer, newest first."""
+    out = []
+    done = glob.glob(os.path.join(glob.escape(results_dir), "*", "run_summary.json"))
+    for summary in sorted(done, key=os.path.getmtime, reverse=True):
+        folder = os.path.dirname(summary)
+        path = os.path.join(folder, "farms_in.gpkg")
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(os.path.join(folder, "config.json"), encoding="utf-8") as f:
+                name = (json.load(f).get("farms") or {}).get("name_field") or ""
+        except (OSError, ValueError):
+            name = ""
+        out.append((path, name))
+    return out
+
+
+def _text(value):
+    """A cell as text (7.0 is "7"); nothing for an empty one."""
+    if value is None or (isinstance(value, float) and np.isnan(value)):
+        return None
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return str(value).strip() or None
+
+
+def _geom_keys(geoms):
+    return [hashlib.sha1(f"{g.centroid.x:.0f}|{g.centroid.y:.0f}|{g.area:.0f}".encode()).hexdigest()[:16] for g in geoms]
+
+
+def read_farm_layer(path, layer, name_field=""):
+    """Any layer of farm polygons in the columns the dashboard uses. A name is taken only from a column that says whose name it is."""
+    F = gpd.read_file(path, layer=layer)
+    if "class_code" in F.columns or F.crs is None:          # the engine's own output chosen as farm layer by mistake
+        return None
+    F = F.to_crs(CRS)
+    F = F.set_geometry(polygons_only(F.geometry), crs=CRS)
+    F = F[~F.geometry.is_empty].reset_index(drop=True)
+    out = gpd.GeoDataFrame(geometry=F.geometry.values, crs=CRS)
+    for key, names in ALIASES.items():
+        col = next((n for n in names if n in F.columns), None)
+        if key == "parcel_no" and col is None and name_field in F.columns and name_field != "fid":
+            col = name_field
+        out[key] = [_text(v) for v in F[col]] if col else None
+    out["declared_dunum"] = pd.to_numeric(out.declared_dunum, errors="coerce")
+    for key, names in EXTRA.items():
+        col = _column(F, names)
+        out[key] = [_text(v) for v in F[col]] if col else None
+    for key, names in REGISTER.items():
+        col = _column(F, names)
+        out[key] = [_text(v) for v in F[col]] if col else None
+    ids = pd.Series(F["unit_uuid"].astype(str) if "unit_uuid" in F.columns else ["g-" + k for k in _geom_keys(out.geometry)])
+    again = ids.groupby(ids).cumcount()
+    out["contract_uid"] = np.where(again > 0, ids + "-" + again.astype(str), ids)
+    return out
+
+
+def _farm_layer_of(path):
+    """The polygon layer of a GeoPackage that carries parcel numbers: a contracts layer in another form."""
+    for name, kind in pyogrio.list_layers(path):
+        if "Polygon" in str(kind) and set(pyogrio.read_info(path, layer=name)["fields"]) & set(ALIASES["parcel_no"]):
+            return name
+    return None
+
+
 def load_contracts(cfg):
     spec = cfg["contracts"]
-    if not spec["path"]:                                  # no contracts file: an empty layer with the same columns
-        columns = ("contract_uid", "sector_no", "sector_name", "parcel_no", "declared_dunum", "holder")
-        return gpd.GeoDataFrame({c: pd.Series(dtype=object) for c in columns}, geometry=[], crs=CRS)
+    columns = ["contract_uid", "sector_no", "sector_name", "parcel_no", "declared_dunum", *REGISTER, *EXTRA]
+    empty = gpd.GeoDataFrame({c: pd.Series(dtype=object) for c in columns}, geometry=[], crs=CRS)
+    if not spec["path"]:                                  # no contracts: an empty layer with the same columns
+        return empty
+    if spec["path"] == FROM_RUNS:
+        parts, seen_ids, seen_places = [], set(), set()
+        for path, name_field in run_farm_layers(cfg["results_dir"]):
+            part = read_farm_layer(path, "farms_in", name_field)
+            if part is None or not len(part):
+                continue
+            keys = _geom_keys(part.geometry)                # the same contract given to two runs is counted once
+            new = [u not in seen_ids and k not in seen_places for u, k in zip(part.contract_uid, keys)]
+            seen_ids.update(part.contract_uid)
+            seen_places.update(keys)
+            parts.append(part[new])
+        if not parts:
+            raise ValueError("No finished analysis carries a farm layer; choose the contracts file instead")
+        out = gpd.GeoDataFrame(pd.concat(parts, ignore_index=True), crs=CRS)
+        return out[columns + ["geometry"]].sort_values("contract_uid").reset_index(drop=True)
     names = spec["fields"]
+    if spec["layer"] not in [name for name, _ in pyogrio.list_layers(spec["path"])]:
+        other = _farm_layer_of(spec["path"])
+        out = read_farm_layer(spec["path"], other) if other else None
+        if out is None:
+            raise ValueError(f"'{os.path.basename(spec['path'])}' has no layer of farms with parcel numbers")
+        return out[columns + ["geometry"]].sort_values("contract_uid").reset_index(drop=True)
     C = gpd.read_file(spec["path"], layer=spec["layer"]).to_crs(CRS)
     if not names.get("id") or names["id"] not in C.columns:
         raise ValueError(f"The contracts layer has no id column '{names.get('id')}'")
     out = gpd.GeoDataFrame({"contract_uid": C[names["id"]].astype(str)}, geometry=polygons_only(C.geometry), crs=CRS)
-    for key in ("sector_no", "sector_name", "parcel_no", "declared_dunum", "holder"):
+    for key in ("sector_no", "sector_name", "parcel_no", "declared_dunum"):
         col = names.get(key)
         if col and col not in C.columns:
             raise ValueError(f"The contracts layer has no column '{col}' ({key}); fix dashboard.json")
         out[key] = C[col] if col else None
+    for key, known in REGISTER.items():                   # «holder» named in the settings wins; else by heading
+        col = names.get(key)
+        if col and col not in C.columns:
+            raise ValueError(f"The contracts layer has no column '{col}' ({key}); fix dashboard.json")
+        col = col or _column(C, known)
+        out[key] = [_text(v) for v in C[col]] if col else None
+    for key, known in EXTRA.items():
+        col = _column(C, known)
+        out[key] = [_text(v) for v in C[col]] if col else None
     out = out[~out.geometry.is_empty]
     return out.sort_values("contract_uid").reset_index(drop=True)
 
@@ -95,12 +225,16 @@ def sample_name(uid):
 
 
 def with_holder_names(C):
-    """Real holder names stay as they are. Where there is none, an invented one is put in and flagged."""
+    """A file that carries names or contract numbers is a real register: what it lacks stays empty. Only a file with
+    neither gets invented names, flagged, so the screens can be tried."""
     C = C.copy()
-    has = C.holder.notna() & (C.holder.astype(str).str.strip() != "")
-    C["is_sample"] = (~has).astype(int)
-    C["holder_name"] = [str(h).strip() if ok else sample_name(u) for h, ok, u in zip(C.holder, has, C.contract_uid)]
-    return C.drop(columns="holder")
+    text = {key: [_text(v) or "" for v in C[key]] if key in C else [""] * len(C) for key in REGISTER}
+    register = any(text["holder"]) or any(text["contract_no"])
+    C["is_sample"] = 0 if register else 1
+    C["holder_name"] = text["holder"] if register else [sample_name(u) for u in C.contract_uid]
+    for key in ("contract_no", "farmer_no", "file_no", "ifraz"):
+        C[key] = text[key]
+    return C.drop(columns="holder", errors="ignore")
 
 
 # ---------- cutting ----------
@@ -207,7 +341,7 @@ def load_admin(cfg, layer):
 
 def area_shape(cfg, run):
     """Outline of the run's area, or None when the run was not made from an admin unit."""
-    if not run["layer"] or not run["field"]:
+    if run["layer"] not in ("nahiya_adm3", "qadaa_adm2") or not run["field"]:      # own polygons: no outline here
         return None
     A = load_admin(cfg, run["layer"])
     if run["field"] not in A.columns:
@@ -276,6 +410,15 @@ def _write(frame, data_dir, name, layer):
     os.replace(tmp, os.path.join(data_dir, name))
 
 
+def truecolor_blocks(cfg, run):
+    """The true-colour blocks the engine built for the run's date range (in the download cache)."""
+    cache = run["cache_dir"]
+    if not os.path.isdir(cache):                          # results copied from another computer: this computer's cache
+        cache = os.path.join(os.path.dirname(os.path.abspath(cfg["results_dir"])), "cache")
+    folder = os.path.join(cache, "composites", f"{run['image_start']}_{run['image_end']}")
+    return sorted(glob.glob(os.path.join(glob.escape(folder), "*_tc.tif")))
+
+
 def prepare(cfg, say=print):
     runs = pick_runs(cfg["results_dir"], cfg.get("runs") or None)
     if not runs:
@@ -332,7 +475,7 @@ def prepare(cfg, say=print):
         contracts_file = "contracts_sample.gpkg" if sample else "contracts.gpkg"
         _write(place_names(CS, nahiyas, {}), cfg["data_dir"], contracts_file, "contracts")
 
-    images = {}
+    images, colour = {}, {}
     for r in runs:
         if not r["ndvi"]:
             continue
@@ -341,16 +484,24 @@ def prepare(cfg, say=print):
         if make_copy(r["ndvi"], os.path.join(cfg["data_dir"], name)):
             say(f"  NDVI copy made for {r['run']}")
         images[r["run"]] = name.replace(os.sep, "/")
+        blocks = truecolor_blocks(cfg, r)
+        if blocks:
+            os.makedirs(os.path.join(cfg["data_dir"], "tc"), exist_ok=True)
+            picture = os.path.join("tc", r["run"] + ".tif")
+            say(f"{r['run']}: true-colour picture ...")
+            if make_truecolor(blocks, os.path.join(cfg["data_dir"], name), os.path.join(cfg["data_dir"], picture)):
+                colour[r["run"]] = picture.replace(os.sep, "/")
 
     manifest = {
         "made": dt.datetime.now().isoformat(timespec="seconds"),
+        "format": 5,          # 2: true colour, 3: names and numbers, 4: division and type, 5: file number and ifraz
         "fields_file": "fields.gpkg",
         "contracts_file": contracts_file,
         "contracts_source": cfg["contracts"]["path"],      # the plugin prepares again when this changes
         "sample_names": sample,
         "min_field_ha": float(cfg["min_field_ha"]),
-        "runs": [dict({k: r[k] for k in ("run", "area", "year", "season", "image_start", "image_end", "finished")},
-                      ndvi=images.get(r["run"])) for r in runs],
+        "runs": [dict({k: r[k] for k in ("run", "area", "year", "season", "image_start", "image_end", "finished", "farm_blocks_only")},
+                      ndvi=images.get(r["run"]), truecolor=colour.get(r["run"])) for r in runs],
         "sources": sorted({s for r in runs for s in r["sources"]}),
         "totals": {
             "pieces": int(len(P)),

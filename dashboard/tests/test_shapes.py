@@ -212,3 +212,43 @@ def test_shapes_work_without_a_contracts_file(world):
     done = shapes.apply(dict(SEASON, tool="cut", line=line, uids=[big]), "tester")
     assert done["removed"] == 1 and len(done["added"]) == 2
     assert all(not r["contract_uid"] and "outside" not in (r["reasons"] or "") for r in shapes.added.values())
+
+
+def ring(x0, y0, x1, y1):
+    return [at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)]
+
+
+def test_a_drawn_piece_counts_only_after_it_is_classified(editor):
+    before, total = set(pieces(editor)), planted(editor)
+    status, _, answer = shape(editor, {"tool": "add", "ring": ring(1400, 100, 1600, 300)})          # 4 ha of bare ground
+    assert status == 200 and answer["done"]["removed"] == 0 and len(answer["done"]["added"]) == 1
+    new = answer["done"]["added"][0]
+    p = pieces(editor)[new]
+    assert (p["k"], p["f"], p["in"], p["cu"], p["n"], p["ed"]) == (12, 0, 0, "", "Test", "add")
+    assert p["ha"] == pytest.approx(4, abs=.05) and planted(editor) == pytest.approx(total, abs=.001)
+    status, _, saved = label(editor, [new], {"cls": "ANN", "crop": "حنطة"})
+    assert status == 200 and saved["records"][new]["crop"] == "حنطة"
+    post(editor, "/api/undo", {})
+    post(editor, "/api/undo", {})
+    assert set(pieces(editor)) == before
+
+
+def test_a_drawing_takes_only_free_ground_and_follows_the_contracts(editor):
+    # over the 12 ha field of contract a (0..400 x 0..300), going on to the free part of a and past it
+    status, _, seen = shape(editor, {"tool": "add", "ring": ring(200, 300, 300, 600), "preview": True})
+    assert status == 200 and seen["removed"] == []
+    assert sorted(f["properties"]["cu"] for f in seen["added"]["features"]) == ["", "a"]           # cut at the contract edge (y = 500)
+    status, _, seen = shape(editor, {"tool": "add", "ring": ring(300, 200, 400, 400), "preview": True})
+    assert status == 200 and sum(f["properties"]["ha"] for f in seen["added"]["features"]) == pytest.approx(1, abs=.05)
+    assert any("فانشال" in w for w in seen["warnings"])
+
+
+@pytest.mark.parametrize("outline, word", [
+    (lambda: ring(10, 10, 200, 200), "مغطى"),                                  # inside a detected field
+    (lambda: [at(1400, 100), at(1600, 300), at(1600, 100), at(1400, 300)], "تعبر"),      # a bow tie
+    (lambda: ring(30000, 30000, 30200, 30200), "برا"),                         # nowhere near the analysed ground
+    (lambda: [at(1400, 100), at(1600, 100)], "النقاط"),
+])
+def test_bad_drawings_change_nothing(editor, outline, word):
+    status, _, answer = shape(editor, {"tool": "add", "ring": outline()})
+    assert status == 400 and word in answer["error"] and entered(editor)["shapes"]["added"]["features"] == []

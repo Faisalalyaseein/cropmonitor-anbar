@@ -112,8 +112,9 @@ def protected(cfg, ids: List[str], w: dict, man) -> Dict[str, str]:
     out: Dict[str, str] = {}
     boxes = {b: box(*block_bounds(b, bm)) for b in ids}
     level = cfg.level(w)
+    only_farms = ss.get("farms_only")             # nothing but the farm blocks (and your keep area): no river, no earlier downloads
     for b in ids:
-        if man.find(b, w["start"], w["end"], level):
+        if not only_farms and man.find(b, w["start"], w["end"], level):
             out[b] = "cached"
 
     def touch(gdf, reason, buf=0.0):
@@ -124,7 +125,7 @@ def protected(cfg, ids: List[str], w: dict, man) -> Dict[str, str]:
         for b, bx in boxes.items():
             if b not in out and len(tree.query(bx, predicate="intersects")):
                 out[b] = reason
-    if ss.get("river") and ss["river_km"] > 0:
+    if not only_farms and ss.get("river") and ss["river_km"] > 0:
         touch(_read_polys(cfg, ss["river"], crs), "river", ss["river_km"] * 1000.0)
     for key, reason in (("farms", "farms"), ("contracts", "contracts")):
         if cfg[key]:
@@ -173,6 +174,8 @@ def classify(cfg, ids: List[str], w: dict, man) -> Dict[str, dict]:
             out[b] = {"action": "keep", "reason": prot[b], "scan": cache.get(b)}
         elif b in area:
             out[b] = {"action": "skip", "reason": "skip_area", "scan": None}
+        elif ss.get("farms_only"):
+            out[b] = {"action": "skip", "reason": "no_farms", "scan": None}       # not scanned and not downloaded
         elif b in cache:
             out[b] = judge(cache[b], ss)
         else:

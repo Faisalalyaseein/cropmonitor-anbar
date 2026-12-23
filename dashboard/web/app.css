@@ -146,7 +146,7 @@ header .who>button{max-width:130px;overflow:hidden;text-overflow:ellipsis;white-
 #card dl{margin-top:8px;border-top:1px solid var(--line);padding-top:6px}
 
 /* changing shapes */
-#draw{position:absolute;top:10px;right:10px;width:max-content;max-width:min(390px,calc(100% - 20px));background:#fff;border-radius:12px;box-shadow:0 6px 22px rgba(0,0,0,.35);padding:8px 10px;z-index:860;font-size:12.5px}
+#draw{position:absolute;top:10px;right:10px;width:max-content;max-width:min(430px,calc(100% - 20px));background:#fff;border-radius:12px;box-shadow:0 6px 22px rgba(0,0,0,.35);padding:8px 10px;z-index:860;font-size:12.5px}
 #draw[hidden]{display:none}
 #draw .dt{display:flex;gap:6px;align-items:center}#draw .sp{flex:1;min-width:14px}
 #draw .dr{margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}#draw .dr .note{margin:0;flex-basis:100%}
@@ -167,3 +167,127 @@ header .who>button{max-width:130px;overflow:hidden;text-overflow:ellipsis;white-
 .elabel.new span{background:#FFEB3B}
 body.nocontracts label:has(>#f-in),body.nocontracts label:has(>#f-st),body.nocontracts label:has(>#f-sec),body.nocontracts #preset,
 body.nocontracts label:has(>[data-l=inside]),body.nocontracts label:has(>[data-l=contracts]),body.nocontracts .contracts-only{display:none}
+#imagery{position:absolute;left:10px;top:10px;z-index:750;background:#fff;border:1px solid var(--line);border-radius:12px;padding:6px 8px;
+  display:flex;flex-direction:column;gap:4px;max-width:300px;box-shadow:0 2px 8px rgba(0,0,0,.25)}
+#imagery .seg{display:flex}#imagery .seg button{flex:1;white-space:nowrap}
+#imagery small{font-size:11.5px;color:var(--ink);line-height:1.6}
+#over-box{display:flex;gap:5px;align-items:center;font-size:12px}
+.credit{font-size:11px;color:var(--muted);text-align:center}
+
+#reg{flex:1;min-height:0;overflow:auto;padding:12px 14px}
+.regbar{display:flex;flex-wrap:wrap;gap:8px}
+.regbar label{display:flex;flex-direction:column;font-size:12px;gap:2px}
+.regbar label:first-child{flex:1;min-width:230px}
+.regbar input,#reg-form input{font-family:inherit;font-size:13px;border:1px solid var(--line);border-radius:8px;padding:5px 8px;background:#fff}
+#reg-sec,#reg-par{width:110px}
+.regcols{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:10px;align-items:start}
+.regbox{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 12px;overflow:auto;max-height:calc(100vh - 210px)}
+.regbox h3{font-size:16px;margin:0 0 6px}
+.regbox thead th{top:-10px}
+tr.pick{cursor:pointer}tr.pick:hover{background:#eef4f5}tr.sel{background:#E0F2F1}
+.st{display:inline-block;border-radius:6px;padding:0 8px;font-size:11.5px;color:#fff;white-space:nowrap}
+.fake{display:inline-block;background:#FFF3CD;border:1px solid #E0A800;border-radius:5px;padding:0 5px;font-size:10.5px;font-weight:400}
+.regtop{display:flex;gap:12px;flex-wrap:wrap;align-items:flex-start;margin-bottom:4px}
+.sketch{width:170px;height:170px;background:#f7f9fa;border:1px solid var(--line);border-radius:8px;flex:none}
+.regtop dl{flex:1;min-width:200px;display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:0;font-size:12.5px}
+.regtop dt{color:#607078}.regtop dd{margin:0}
+.acts{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+#reg-form{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;border-top:1px solid var(--line);padding-top:8px}
+#reg-form label{display:flex;flex-direction:column;font-size:12px;gap:2px;flex:1;min-width:130px}
+@media (max-width:1000px){.regcols{grid-template-columns:minmax(0,1fr)}.regbox{max-height:none}}
+/* the printed map of a contract: on screen exactly as on paper (A4 at 96 dots per inch) */
+#sheetview{position:fixed;inset:0;z-index:2000;background:#525a61;overflow:auto;padding-bottom:20px}
+#sheetview .sbar{position:sticky;top:0;z-index:1200;display:flex;gap:12px;align-items:center;justify-content:center;flex-wrap:wrap;background:#263238;color:#fff;padding:8px 12px;font-size:13px}
+#sheetview .sbar .hint{color:#B0BEC5;font-size:12px}
+#sheet{width:794px;height:1120px;box-sizing:border-box;margin:14px auto 0;background:#fff;color:#111;padding:26px 32px 18px;display:flex;flex-direction:column;gap:7px;overflow:hidden;box-shadow:0 6px 24px rgba(0,0,0,.4);font-size:12px}
+#sheet .shead{display:flex;gap:12px;align-items:center;background:#fff;color:#111;border-bottom:2.5px solid #263238;padding:0 0 8px;min-height:0;height:auto}
+#sheet .shead img{height:66px}
+#sheet .shead .who{display:flex;flex-direction:column;line-height:1.5}#sheet .shead .who b{font-size:15px}
+#sheet .shead .title{margin-inline-start:auto;text-align:center}#sheet .shead h1{font-size:19px;margin:0;color:#111}
+#sheet .holder{display:flex;gap:10px 24px;flex-wrap:wrap;justify-content:space-between;font-size:14px}
+#sheet > *{flex:none}
+#sheet .mapbox{position:relative;flex:1 1 0;min-height:360px;border:2px solid #263238}
+#sheet .warnline{margin-top:0}
+#sheetmap{position:absolute;inset:0;background:#f4f6f7}
+#sheet .north{position:absolute;top:8px;right:10px;z-index:900;background:rgba(255,255,255,.92);border-radius:6px;padding:2px 7px;text-align:center;line-height:1.2;font-size:15px}
+#sheet .north span{display:block;font-size:10px}
+#sheet .key{position:absolute;bottom:22px;right:10px;z-index:900;background:rgba(255,255,255,.93);border-radius:7px;padding:5px 9px;display:flex;flex-direction:column;gap:2px;font-size:11px}
+#sheet .key i{display:inline-block;width:18px;height:10px;margin-inline-end:6px;vertical-align:middle;box-sizing:border-box}
+#sheet .k-contract{border:3px solid #FFEB3B;outline:1px solid #000}
+#sheet .k-planted{background:rgba(0,200,83,.55);border:1.5px solid #00A844}
+#sheet .k-other{border:1.5px solid #607D8B}
+.plabel span{display:inline-block;transform:translate(-50%,-50%);background:rgba(0,0,0,.6);color:#fff;border-radius:4px;padding:0 4px;font-size:10px}
+#sheet .bgnote{margin:0;font-size:11px;color:#455A64}
+#sheet .result{display:grid;grid-template-columns:repeat(4,1fr);gap:7px}
+#sheet .result div{border:1px solid #CFD8DC;border-radius:8px;text-align:center;padding:4px}
+#sheet .result b{display:block;font-size:18px}#sheet .result span{font-size:11px;color:#546E7A}#sheet .result .st{color:#fff;font-size:13px}
+#sheet .cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+#sheet table{width:100%;border-collapse:collapse}
+#sheet .info th,#sheet .info td{text-align:start;border-bottom:1px solid #E0E6E9;padding:3px 2px;vertical-align:top}
+#sheet th{background:#fff;color:#455A64;position:static}
+#sheet .past th{background:#ECEFF1}
+#sheet .info th{color:#546E7A;font-weight:400;white-space:nowrap;width:1%;padding-inline-end:10px}
+#sheet .past th,#sheet .past td{border:1px solid #CFD8DC;padding:1px 6px;text-align:center;font-size:11px}
+#sheet .warnline{margin:0;font-size:11px}
+#sheet .sfoot{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;border-top:1.5px solid #263238;padding-top:5px;font-size:10.5px;color:#37474F}
+#sheet,#sheet *{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+@media print{
+  body.printsheet{height:auto;overflow:visible;background:#fff}
+  body.printsheet > *{display:none!important}
+  body.printsheet > #sheetview{display:block!important;position:static;overflow:visible;background:#fff;padding:0}
+  body.printsheet #sheetview .sbar,body.printsheet #sheetmap .leaflet-control-zoom{display:none}
+  body.printsheet #sheet{margin:0;box-shadow:none}
+}
+
+/* simpler screen: four filters, the rest behind a button; chosen ones stay visible as chips */
+.i{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+header nav button{display:inline-flex;gap:5px;align-items:center}
+#mode{display:flex;flex:none}#mode button{white-space:nowrap}
+#mode button{background:transparent;color:#fff;border-color:rgba(255,255,255,.45);padding:3px 9px}
+#mode button.on{background:#FFEB3B;border-color:#FFEB3B;color:#222;font-weight:700}
+#filters:not(.open) .more{display:none}
+#chips{display:flex;gap:5px;flex-wrap:wrap}
+#chips button{border-radius:20px;background:#E0F2F1;border-color:#80CBC4;font-size:12px;padding:2px 10px;white-space:nowrap}
+.kpis{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.kpis .k{grid-column:auto;display:flex;gap:12px;align-items:center}
+.kpis .k .i{width:34px;height:34px;color:var(--teal)}
+.thirds{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:12px}
+.thirds .hrow{grid-template-columns:72px minmax(30px,1fr) auto}.thirds .hrow bdi{white-space:nowrap}
+.mapcard{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+#smap{height:330px}.rank{max-height:330px}
+.rank div{position:relative;isolation:isolate}
+.rank div i{position:absolute;inset-block:3px;inset-inline-start:0;background:#DCEDC8;border-radius:4px;z-index:-1}
+details.details{grid-column:1/-1}
+details.details>summary{cursor:pointer;background:#fff;border:1px solid var(--line);border-radius:12px;padding:8px 14px;font-weight:600;color:var(--slate)}
+details.details>.grid{margin-top:12px}
+@media (max-width:1100px){.mapcard{grid-template-columns:minmax(0,1fr)}}
+
+/* search by coordinates and the form of a new contract */
+#nc{position:absolute;top:10px;right:10px;width:330px;max-width:calc(100% - 20px);max-height:calc(100% - 20px);overflow:auto;background:#fff;border-radius:12px;box-shadow:0 6px 22px rgba(0,0,0,.35);padding:10px 12px;z-index:870;font-size:12.5px}
+#nc .dt{display:flex;align-items:center}#nc .sp{flex:1}
+#nc .dr{margin-top:6px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+#nc .dr input{flex:1;min-width:110px}
+#nc input,#nc select,#nc textarea{font:inherit;border:1px solid #CFD8DC;border-radius:7px;padding:4px 7px;background:#fff;color:#263238;min-width:0}
+#nc textarea{width:100%;box-sizing:border-box;margin-top:6px;resize:vertical;font-family:ui-monospace,Consolas,monospace}
+#nc .grid{display:grid;grid-template-columns:1fr 1fr;gap:4px 8px}
+#nc label{display:flex;flex-direction:column;gap:1px;font-size:11.5px;color:#546E7A}
+#nc .note{margin:4px 0}
+#nc .hit{display:block;width:100%;text-align:start;margin-top:4px}
+#nc .warn{background:#FFF3CD;border:1px solid #E0A800;border-radius:7px;padding:4px 8px;margin:6px 0}
+#nc .said{margin:5px 0 0}#nc .said.good{color:#00695C}#nc .said.bad{color:#C62828;font-weight:700}
+.pin span{display:block;width:14px;height:14px;border-radius:50%;background:#FF4081;border:2.5px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.6)}
+.place p{margin:2px 0!important}
+.added{background:#E3F2FD;border-radius:7px;padding:4px 8px;font-size:12px}
+button.danger{color:#C62828;border-color:#C62828}
+#handover{background:transparent;color:#fff;border-color:rgba(255,255,255,.45);flex:none}
+#hand{position:fixed;z-index:1600;top:58px;inset-inline-end:12px;width:min(380px,92vw);max-height:80vh;overflow:auto;background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 12px;box-shadow:0 8px 24px rgba(0,0,0,.18)}
+#hand .dr{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#hand .btn{display:inline-block;border:1px solid var(--line);border-radius:8px;padding:5px 10px;cursor:pointer;color:inherit;text-decoration:none;font-size:13px}
+#hand .btn:hover{background:#eef1f3}
+.regbox h4{margin:12px 0 4px;font-size:14px}
+#move-box summary{cursor:pointer;margin:6px 0}
+#move-form{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}
+#move-form label{display:flex;flex-direction:column;font-size:12px;gap:2px;flex:1;min-width:130px}
+#move-form label.tick{flex-direction:row;align-items:center;gap:6px;min-width:100%}
+#move-form input:not([type=checkbox]),#move-form select{font-family:inherit;font-size:13px;border:1px solid var(--line);border-radius:8px;padding:5px 8px;background:#fff}
+.said.bad{color:#b00020}

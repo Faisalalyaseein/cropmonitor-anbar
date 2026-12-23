@@ -107,7 +107,7 @@ def test_page_and_data(served):
         status, headers, body = ask(served, "/api/" + name)
         assert status == 200 and json.loads(body), name
     meta = json.loads(ask(served, "/api/meta")[2])
-    assert meta["sample_names"] and meta["ndvi"] and meta["places"][0]["nahia_ar"] == "تجربة"
+    assert meta["sample_names"] and meta["runs"][0]["ndvi"] and meta["places"][0]["nahia_ar"] == "تجربة"
     assert [r["year"] for r in meta["runs"]] == [2026]
 
     fields = json.loads(ask(served, "/api/fields")[2])["features"]

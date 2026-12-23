@@ -9,34 +9,48 @@
 <link rel="icon" href="data:,">
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+ <symbol id="i-leaf" viewBox="0 0 24 24"><path d="M5 19C5 10 11 5 20 4c0 10-5 15-12 15zM5 19l8-8"/></symbol>
+ <symbol id="i-out" viewBox="0 0 24 24"><path d="M4 4h10v10H4z" stroke-dasharray="3 2"/><circle cx="16" cy="16" r="5"/></symbol>
+ <symbol id="i-doc" viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6zM15 3v4h4M9 12h7M9 16h7"/></symbol>
+ <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M16 16l5 5"/></symbol>
+ <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V4M4 20h16M8 20v-6M13 20V9M18 20v-9"/></symbol>
+ <symbol id="i-map" viewBox="0 0 24 24"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2zM9 4v14M15 6v14"/></symbol>
+</svg>
 <header>
  <div class="logos"><img src="img/logo-gizdz.png" alt="GIZ"><img src="img/logo-anbar.png" alt="محافظة الأنبار"><img src="img/logo-agri.png" alt="مديرية زراعة الأنبار"></div>
  <div><h1 id="title">الواقع الزراعي في الأنبار</h1><div class="sub" id="sub">المساحات المزروعة من صور الأقمار الصناعية</div></div>
- <nav><button id="nav-stats">الإحصائيات</button><button id="nav-map" class="on">الخارطة</button><button id="nav-users" hidden>المستخدمين</button></nav>
+ <nav><button id="nav-stats"><svg class="i"><use href="#i-chart"/></svg>الإحصائيات</button><button id="nav-map" class="on"><svg class="i"><use href="#i-map"/></svg>الخارطة</button><button id="nav-reg"><svg class="i"><use href="#i-doc"/></svg>العقود</button><button id="nav-users" hidden>المستخدمين</button></nav>
  <span class="sp"></span>
+ <button id="handover" hidden title="صدّر أو استورد اللي انكتب على الجهاز">🔁 تسليم</button>
+ <span class="seg" id="mode" role="group" aria-label="الوضع"><button data-mode="" class="on" title="تصفح وبحث وطباعة">عرض</button><button data-mode="work" title="تصنيف الحقول وتعديلها وإدخال الأسماء">شغل</button></span>
  <select id="year" aria-label="السنة"></select>
  <select id="season" aria-label="الموسم"><option value="winter">الموسم الشتوي</option><option value="summer">الموسم الصيفي</option></select>
  <span class="who" hidden><button id="me" aria-haspopup="true"></button>
   <span id="me-menu" hidden><span id="me-role" class="note"></span><a href="login.html#password">تغيير كلمة السر</a><button id="signout">خروج</button></span></span>
 </header>
+<div id="hand" hidden></div>
 <div id="filters">
  <label>القضاء<select id="f-qadaa"></select></label>
  <label>الناحية<select id="f-nahia"></select></label>
- <label>المقاطعة<select id="f-sec"></select></label>
  <label>العقود<select id="f-in"><option value="">الكل</option><option value="in">داخل العقود</option><option value="out">خارج العقود</option><option value="mostly">حقول أغلبها خارج العقود</option></select></label>
- <label>حالة العقد<select id="f-st"><option value="">الكل</option><option value="planted">مزروع</option><option value="partial">جزئياً</option><option value="not_planted">غير مزروع</option></select></label>
- <label>نوع الري<select id="f-irr"></select></label>
  <label>المحصول / الصنف<select id="f-crop"></select></label>
- <label>النمط<select id="f-k"><option value="">الكل</option><option value="pivot">محور</option><option value="probable">محور محتمل</option><option value="field">خضرة أخرى</option><option value="other">طحالب وخضرة حضرية</option></select></label>
- <label>اليقين<select id="f-c"><option value="">الكل</option><option value="review">تحتاج مراجعة</option><option value="auto">مقبول آلياً</option><option value="done">مراجَع يدوياً</option></select></label>
- <label class="inline" title="تخص صفحة الإحصائيات"><input type="checkbox" id="f-view"> المعروض بالخارطة فقط</label>
- <button id="preset" title="المرشات تبين بعد ما أحد يصنفها">محاور ومرشات خارج العقود</button>
+ <button id="more" aria-expanded="false">فلاتر أكثر</button>
+ <label class="more">المقاطعة<select id="f-sec"></select></label>
+ <label class="more">حالة العقد<select id="f-st"><option value="">الكل</option><option value="planted">مزروع</option><option value="partial">جزئياً</option><option value="not_planted">غير مزروع</option></select></label>
+ <label class="more">نوع الري<select id="f-irr"></select></label>
+ <label class="more">النمط<select id="f-k"><option value="">الكل</option><option value="pivot">محور</option><option value="probable">محور محتمل</option><option value="field">خضرة أخرى</option><option value="other">طحالب وخضرة حضرية</option></select></label>
+ <label class="more">اليقين<select id="f-c"><option value="">الكل</option><option value="review">تحتاج مراجعة</option><option value="auto">مقبول آلياً</option><option value="done">مراجَع يدوياً</option></select></label>
+ <label class="inline more" title="تخص صفحة الإحصائيات"><input type="checkbox" id="f-view"> المعروض بالخارطة فقط</label>
+ <button id="preset" class="more" title="المرشات تبين بعد ما أحد يصنفها">محاور ومرشات خارج العقود</button>
+ <span id="chips"></span>
  <button id="clear">مسح الفلاتر</button>
  <span class="sp"></span>
  <span class="sample" id="sample" hidden>أسماء أصحاب العقود تجريبية</span>
 </div>
 <section id="stats" hidden></section>
 <section id="users" hidden></section>
+<section id="reg" hidden></section>
 <main id="page">
  <aside id="side">
   <div class="tabs"><button class="on" data-tab="layers">الطبقات</button><button data-tab="review">للمراجعة (<span id="nrev">0</span>)</button></div>
@@ -47,8 +61,6 @@
    <label><input type="radio" name="base" value="street"> خريطة طرق (إنترنت)</label>
    <label><input type="radio" name="base" value="none"> بدون خلفية</label>
    <span class="f">الطبقات</span>
-   <label><input type="checkbox" data-l="ndvi"> صورة NDVI</label>
-   <input type="range" id="op" min="0" max="100" value="70" aria-label="شفافية NDVI">
    <label><input type="checkbox" data-l="outside" checked> المزروع خارج العقود</label>
    <label><input type="checkbox" data-l="inside" checked> المزروع داخل العقود</label>
    <label><input type="checkbox" data-l="contracts" checked> العقود الزراعية 🔒</label>
@@ -64,7 +76,8 @@
   <div id="toolbar">
    <span class="note" id="count"></span>
    <span class="sp"></span>
-   <button id="shape" hidden>تعديل الشكل</button><button id="multi" hidden>تحديد عدة حقول</button><button id="all-shown" hidden>حدد كل اللي بالشاشة</button><button id="undo" hidden>تراجع</button>
+   <button id="shape" hidden>تعديل الشكل</button><button id="multi" hidden>تحديد عدة حقول</button><button data-area="box" hidden title="اسحب مستطيل فوق الحقول">▭ مستطيل</button><button data-area="lasso" hidden title="ارسم خط حر حول الحقول">➰ تحديد حر</button><button id="all-shown" hidden>حدد كل اللي بالشاشة</button><button id="undo" hidden>تراجع</button>
+   <button id="add-contract" hidden title="عقد مو موجود بطبقة العقود: بإحداثيات زواياه">➕ عقد جديد</button><button id="find-b" title="روح إلى إحداثي أو مكان">🔎 إحداثي</button>
    <button id="zin" aria-label="تكبير">+</button><button id="zout" aria-label="تصغير">−</button><button id="zall">كل المنطقة</button>
    <button id="half">نص الشاشة + جدول</button>
    <button id="side-t">إخفاء اللوحة</button>
@@ -72,8 +85,15 @@
   <div id="mapwrap">
    <div id="map" dir="ltr"></div>
    <div id="legend"></div>
+   <div id="imagery">
+    <span class="seg" role="group" aria-label="صورة التحليل"><button data-img="" class="on">بدون</button><button data-img="tc">صورة حقيقية</button><button data-img="ndvi">NDVI</button></span>
+    <input type="range" id="op" min="20" max="100" value="100" aria-label="وضوح صورة التحليل" hidden>
+    <label id="over-box" hidden><input type="checkbox" id="over" checked> النتائج فوق الصورة</label>
+    <small id="imgdate"></small>
+   </div>
    <div id="card" hidden></div>
    <div id="draw" hidden></div>
+   <div id="nc" hidden></div>
    <div id="msg">جاري تحميل البيانات ...</div>
   </div>
   <div id="mtable" hidden></div>
@@ -83,7 +103,12 @@
 <script src="label.js"></script>
 <script src="stats.js"></script>
 <script src="draw.js"></script>
+<script src="select.js"></script>
 <script src="users.js"></script>
+<script src="contracts.js"></script>
+<script src="sheet.js"></script>
+<script src="newcontract.js"></script>
+<script src="handover.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

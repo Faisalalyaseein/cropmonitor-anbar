@@ -13,14 +13,17 @@ from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from . import handover
 from .accounts import RANK, Refused
+from .edits import EVENTS
 from .shapes import Shapes
 
 WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".png": "image/png", ".ttf": "font/ttf", ".svg": "image/svg+xml"}
-TILE = re.compile(r"^/tiles/ndvi/(\d{4})/(winter|summer)/(\d{1,2})/(\d{1,7})/(\d{1,7})\.png$")
+TILE = re.compile(r"^/tiles/(ndvi|tc)/(\d{4})/(winter|summer)/(\d{1,2})/(\d{1,7})/(\d{1,7})\.png$")
 POLICY = ("default-src 'self'; img-src 'self' data: https://server.arcgisonline.com https://tile.openstreetmap.org; "
+          "connect-src 'self' https://nominatim.openstreetmap.org; "      # the search by place name
           "style-src 'self' 'unsafe-inline'; frame-ancestors 'self'")
 JSON = "application/json; charset=utf-8"
 MAX_BODY = 4096
@@ -114,8 +117,8 @@ class Handler(BaseHTTPRequestHandler):
         if tile:
             if self._refuse_data(user):
                 return
-            year, season, z, x, y = tile.groups()
-            png = self.server.data.tile(int(year), season, int(z), int(x), int(y))
+            kind, year, season, z, x, y = tile.groups()
+            png = self.server.data.tile(kind, int(year), season, int(z), int(x), int(y))
             if png is None:
                 return self._send(HTTPStatus.NO_CONTENT, cache="private, max-age=3600")
             return self._send(HTTPStatus.OK, png, "image/png", cache="private, max-age=3600")
@@ -134,13 +137,24 @@ class Handler(BaseHTTPRequestHandler):
             if not self._refuse_data(user, "super"):
                 self._json(HTTPStatus.OK, accounts.users())
             return
+        if name == "handover":
+            if not self._refuse_data(user, "admin"):
+                body, filename = handover.pack(self.server.edits, self.server.data, user["username"])
+                self.send_response(HTTPStatus.OK)
+                for key, value in (("Content-Type", "application/octet-stream"), ("Content-Length", str(len(body))),
+                                   ("Content-Disposition", f'attachment; filename="{filename}"'), ("Cache-Control", "no-store")):
+                    self.send_header(key, value)
+                self.end_headers()
+                self.wfile.write(body)
+            return
         if name == "labels":
             if not self._refuse_data(user):
                 edits = self.server.edits
                 labels, holders = edits.all()
                 shapes = self.server.shapes
-                self._json(HTTPStatus.OK, {"lists": dict(edits.lists(), pivot_sizes=shapes.sizes), "labels": labels,
-                                           "holders": holders, "shapes": shapes.state()})
+                self._json(HTTPStatus.OK, {"lists": dict(edits.lists(), pivot_sizes=shapes.sizes, events=EVENTS),
+                                           "labels": labels, "holders": holders, "shapes": shapes.state(),
+                                           "events": edits.events()})
             return
         if name in self.server.data.json:
             if not self._refuse_data(user):
@@ -148,9 +162,33 @@ class Handler(BaseHTTPRequestHandler):
             return
         return self._send(HTTPStatus.NOT_FOUND, b"not found")
 
-    def do_POST(self):
+    def _take_package(self):
+        """A hand-over package from the page: the only request that is not JSON."""
         length = self.headers.get("Content-Length") or "0"
-        limit = MAX_LABEL_BODY if self.path in ("/api/labels", "/api/shape") else MAX_BODY
+        if not length.isdigit() or not 0 < int(length) <= handover.MAX_BYTES:
+            return self._send(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, b"too large")
+        raw = self.rfile.read(int(length))
+        if not self._our_address() or self.headers.get("Origin") != f"http://{self.headers.get('Host')}":
+            return self._send(HTTPStatus.FORBIDDEN, b"forbidden")
+        if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/octet-stream":
+            return self._send(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, b"package only")
+        user = who(self)
+        if self._refuse_data(user, "admin"):
+            return
+        try:
+            report = handover.take(self.server.shapes, raw, user["username"])
+        except Refused as e:
+            return self._json(HTTPStatus.BAD_REQUEST, {"error": str(e)})
+        edits = self.server.edits
+        labels, holders = edits.all()
+        return self._json(HTTPStatus.OK, {"report": report, "records": labels, "holders": holders, "events": edits.events(),
+                                          "shapes": self.server.shapes.state()})
+
+    def do_POST(self):
+        if self.path == "/api/handover":
+            return self._take_package()
+        length = self.headers.get("Content-Length") or "0"
+        limit = MAX_LABEL_BODY if self.path in ("/api/labels", "/api/shape", "/api/contract") else MAX_BODY
         if not length.isdigit() or int(length) > limit:
             return self._send(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, b"too large")
         raw = self.rfile.read(int(length))
@@ -199,6 +237,29 @@ class Handler(BaseHTTPRequestHandler):
                     raise Refused("طلب غير صحيح")
                 accounts.update(user, body["id"], role=role, active=active, password=password)
             return self._json(HTTPStatus.OK, accounts.users())
+        if path == "/api/coords":                             # nothing is saved: anyone who may look may search
+            if self._refuse_data(user):
+                return
+            return self._json(HTTPStatus.OK, self.server.shapes.locate(body))
+        if path in ("/api/contract", "/api/contract/remove"):
+            if self._refuse_data(user, "admin"):
+                return
+            shapes = self.server.shapes
+            if path == "/api/contract" and body.get("preview"):
+                return self._json(HTTPStatus.OK, shapes.contract_preview(body))
+            done = None
+            if path == "/api/contract":
+                done = shapes.contract_add(body, by=user["username"])
+            else:
+                shapes.contract_remove(body.get("contract"), by=user["username"])
+            labels, holders = self.server.edits.all()
+            return self._json(HTTPStatus.OK, {"done": done, "records": labels, "holders": holders, "shapes": shapes.state()})
+        if path == "/api/event":
+            if self._refuse_data(user, "admin"):
+                return
+            edits = self.server.edits
+            edits.save_event(body.get("contract"), body.get("event"), by=user["username"])
+            return self._json(HTTPStatus.OK, {"events": edits.events(), "holders": edits.all()[1]})
         if path in ("/api/labels", "/api/holder", "/api/undo", "/api/shape", "/api/fit"):
             if self._refuse_data(user, "admin"):
                 return
@@ -209,8 +270,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.shapes.export()              # the GeoPackage copy carries the labels too
                 return self._json(HTTPStatus.OK, {"records": records})
             if path == "/api/holder":
-                return self._json(HTTPStatus.OK, {"holders": edits.save_holder(body.get("contract"), body.get("name"),
-                                                                               by=user["username"])})
+                return self._json(HTTPStatus.OK, {"holders": edits.save_holder(body.get("contract"), body.get("name"), by=user["username"],
+                                                                               farmer=body.get("farmer"), number=body.get("number"),
+                                                                               file=body.get("file"), ifraz=body.get("ifraz"))})
             shapes = self.server.shapes
             if path == "/api/fit":                           # only a suggestion: nothing is saved
                 return self._json(HTTPStatus.OK, shapes.suggest(body))
@@ -220,7 +282,7 @@ class Handler(BaseHTTPRequestHandler):
                 done = shapes.apply(body, by=user["username"])
                 return self._json(HTTPStatus.OK, {"done": done, "records": edits.all()[0], "shapes": shapes.state()})
             records, holders, was_shape = shapes.undo(by=user["username"])
-            return self._json(HTTPStatus.OK, {"records": records, "holders": holders,
+            return self._json(HTTPStatus.OK, {"records": records, "holders": holders, "events": edits.events(),
                                               "shapes": shapes.state() if was_shape else None})
         return self._send(HTTPStatus.NOT_FOUND, b"not found")
 

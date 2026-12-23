@@ -23,6 +23,16 @@ CONFIDENCE = ["مرجّح", "أكيد", "غير متأكد"]
 MAX_FIELDS = 5000
 VALUES = ("cls", "crop", "irr", "observed", "source", "confidence", "note")
 PLACE = ("run", "run_area", "year", "season", "contract_uid", "x", "y", "area_ha", "image_start", "image_end")
+# what a person may enter about a contract: name in the page -> column here, longest allowed
+HOLDER = {"name": ("name", 100), "farmer": ("farmer_no", 40), "number": ("contract_no", 40), "file": ("file_no", 40),
+          "ifraz": ("ifraz", 40)}
+EVENTS = ["عقد جديد", "تجديد", "تنازل (نقل لمتعاقد آخر)", "إفراز", "إلغاء", "تعديل آخر"]
+TABLES = ("labels", "holders", "shapes", "new_contracts", "events", "log")
+
+
+def number_key(text):
+    """Contract numbers compared without the differences typing brings."""
+    return str(text or "").strip().replace(" ", "").translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
 
 
 class Edits:
@@ -30,6 +40,7 @@ class Edits:
         """`pieces`: field id -> where it is (the keys of PLACE). `contracts`: the contract ids of the prepared data."""
         self.path, self.crops, self.pieces, self.contracts = path, list(crops), pieces, set(contracts)
         self.known = set(pieces)                  # with drawn shapes, also the pieces they made (shapes.py)
+        self.source_numbers = {}                  # contract id -> official number in the contracts file (shapes.py)
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         with self._db() as db:
             db.execute(f"CREATE TABLE IF NOT EXISTS labels (seq INTEGER PRIMARY KEY AUTOINCREMENT, rid TEXT UNIQUE, "
@@ -37,11 +48,24 @@ class Edits:
             db.execute("CREATE INDEX IF NOT EXISTS labels_uid ON labels (uid)")
             db.execute("CREATE TABLE IF NOT EXISTS holders (seq INTEGER PRIMARY KEY AUTOINCREMENT, rid TEXT UNIQUE, "
                        "batch TEXT, contract_uid TEXT, name TEXT, by TEXT, at TEXT, undone_at TEXT)")
+            have = {r["name"] for r in db.execute("PRAGMA table_info(holders)")}
+            for column in ("farmer_no", "contract_no", "file_no", "ifraz"):       # added later: an older file gets them now
+                if column not in have:
+                    db.execute(f"ALTER TABLE holders ADD COLUMN {column} TEXT")
             db.execute("CREATE TABLE IF NOT EXISTS shapes (seq INTEGER PRIMARY KEY AUTOINCREMENT, batch TEXT UNIQUE, "
                        "tool TEXT, removed TEXT, added TEXT, pivot TEXT, by TEXT, at TEXT, undone_at TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS new_contracts (seq INTEGER PRIMARY KEY AUTOINCREMENT, batch TEXT "
+                       "UNIQUE, uid TEXT, geom TEXT, attrs TEXT, by TEXT, at TEXT, undone_at TEXT)")
             # one row per save, whatever it wrote: the order in which undo takes them back
             db.execute("CREATE TABLE IF NOT EXISTS log (seq INTEGER PRIMARY KEY AUTOINCREMENT, batch TEXT UNIQUE, "
                        "by TEXT, undone_at TEXT)")
+            have = {r["name"] for r in db.execute("PRAGMA table_info(log)")}
+            for column in ("undone_by", "imported"):          # who took it back; which hand-over package brought it
+                if column not in have:
+                    db.execute(f"ALTER TABLE log ADD COLUMN {column} TEXT")
+            db.execute("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, rid TEXT UNIQUE, "
+                       "batch TEXT, contract_uid TEXT, kind TEXT, from_name TEXT, to_name TEXT, date TEXT, doc_no TEXT, "
+                       "note TEXT, by TEXT, at TEXT, undone_at TEXT)")
             db.execute("INSERT OR IGNORE INTO log (batch, by) SELECT batch, by FROM (SELECT batch, by, at FROM labels "
                        "WHERE undone_at IS NULL UNION SELECT batch, by, at FROM holders WHERE undone_at IS NULL) ORDER BY at")
 
@@ -77,8 +101,39 @@ class Edits:
         return out
 
     def _holders(self, db):
-        rows = db.execute("SELECT contract_uid, name FROM holders WHERE undone_at IS NULL ORDER BY seq")
-        return {r["contract_uid"]: r["name"] for r in rows if r["name"]}
+        """contract id -> what is now entered about it (the keys of HOLDER), each "" when not entered."""
+        rows = db.execute("SELECT * FROM holders WHERE undone_at IS NULL ORDER BY seq")       # the newest entry counts
+        out = {r["contract_uid"]: {key: r[column] or "" for key, (column, _) in HOLDER.items()
+                                   if key in ("name", "farmer", "number") or r[column]} for r in rows}
+        return {uid: entry for uid, entry in out.items() if any(entry.values())}
+
+    def _number_owner(self, db, number, but):
+        """The other contract that already has this official number, or None."""
+        wanted = number_key(number)
+        if not wanted:
+            return None
+        current = dict(self.source_numbers)
+        for r in db.execute("SELECT uid, attrs FROM new_contracts WHERE undone_at IS NULL"):
+            current[r["uid"]] = json.loads(r["attrs"]).get("number", "")
+        for uid, entry in self._holders(db).items():
+            if entry["number"]:
+                current[uid] = entry["number"]
+        return next((uid for uid, value in current.items() if uid != but and number_key(value) == wanted), None)
+
+    def number_owner(self, number, but=None):
+        with self._db() as db:
+            return self._number_owner(db, number, but)
+
+    def events(self):
+        """contract id -> its transactions, oldest date first."""
+        with self._db() as db:
+            rows = db.execute("SELECT * FROM events WHERE undone_at IS NULL ORDER BY date, at, seq").fetchall()
+        out = {}
+        for r in rows:
+            out.setdefault(r["contract_uid"], []).append(
+                {"kind": r["kind"], "from": r["from_name"] or "", "to": r["to_name"] or "", "date": r["date"] or "",
+                 "doc": r["doc_no"] or "", "note": r["note"] or "", "by": r["by"], "at": r["at"]})
+        return out
 
     def all(self):
         with self._db() as db:
@@ -156,20 +211,61 @@ class Edits:
             db.execute("INSERT INTO log (batch, by) VALUES (?, ?)", (batch, by))
             return self._current(db, uids)
 
-    def save_holder(self, contract_uid, name, by):
+    def save_holder(self, contract_uid, name, by, farmer=None, number=None, file=None, ifraz=None):
+        """Who holds a contract and its numbers. What is left out (None) stays as it was; "" takes it away."""
         if not isinstance(contract_uid, str) or contract_uid not in self.contracts:
             raise Refused("العقد مو موجود")
-        if not isinstance(name, str) or len(name.strip()) > 100:
-            raise Refused("الاسم طويل أو غير صحيح")
+        given = {"name": name, "farmer": farmer, "number": number, "file": file, "ifraz": ifraz}
+        if all(v is None for v in given.values()):
+            raise Refused("طلب غير صحيح")
+        for key, value in given.items():
+            if value is not None and (not isinstance(value, str) or len(value.strip()) > HOLDER[key][1]):
+                raise Refused("النص طويل أو غير صحيح")
         with self._db() as db:
             batch = uuid.uuid4().hex
-            db.execute("INSERT INTO holders (rid, batch, contract_uid, name, by, at) VALUES (?, ?, ?, ?, ?, ?)",
-                       (uuid.uuid4().hex, batch, contract_uid, name.strip(), by, self._now()))
+            self._write_holder(db, batch, contract_uid, given, by, self._now())
             db.execute("INSERT INTO log (batch, by) VALUES (?, ?)", (batch, by))
             return self._holders(db)
 
+    def _write_holder(self, db, batch, contract_uid, given, by, at):
+        now = self._holders(db).get(contract_uid, {})
+        entry = {k: (now.get(k, "") if v is None else v.strip()) for k, v in given.items()}
+        if given.get("number") and self._number_owner(db, entry["number"], contract_uid):
+            raise Refused(f"رقم العقد {entry['number']} مسجل لعقد آخر. الرقم الرسمي ما يتكرر")
+        columns = ["rid", "batch", "contract_uid"] + [HOLDER[k][0] for k in entry] + ["by", "at"]
+        db.execute(f"INSERT INTO holders ({', '.join(columns)}) VALUES ({','.join('?' * len(columns))})",
+                   [uuid.uuid4().hex, batch, contract_uid, *entry.values(), by, at])
+
+    def save_event(self, contract_uid, event, by):
+        """One transaction on a contract. A transfer can also make the new person the contract's holder."""
+        if not isinstance(contract_uid, str) or contract_uid not in self.contracts:
+            raise Refused("العقد مو موجود")
+        longest = {"kind": 40, "from": 100, "to": 100, "date": 10, "doc": 60, "note": 500}
+        if not isinstance(event, dict) or any(not isinstance(event.get(k, ""), str) or len(event.get(k, "").strip()) > n
+                                              for k, n in longest.items()):
+            raise Refused("النص طويل أو غير صحيح")
+        value = {k: event.get(k, "").strip() for k in longest}
+        if value["kind"] not in EVENTS:
+            raise Refused("نوع المعاملة مو معروف")
+        try:
+            day = dt.date.fromisoformat(value["date"])
+        except ValueError:
+            raise Refused("اكتب تاريخ المعاملة") from None
+        if day > dt.date.today():
+            raise Refused("تاريخ المعاملة ما يكون بالمستقبل")
+        batch, at = uuid.uuid4().hex, self._now()
+        with self._db() as db:
+            db.execute("INSERT INTO events (rid, batch, contract_uid, kind, from_name, to_name, date, doc_no, note, by, at) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       (uuid.uuid4().hex, batch, contract_uid, value["kind"], value["from"], value["to"], value["date"],
+                        value["doc"], value["note"], by, at))
+            if event.get("holder") is True and value["to"]:
+                self._write_holder(db, batch, contract_uid, {"name": value["to"], "farmer": None, "number": None,
+                                                             "file": None, "ifraz": None}, by, at)
+            db.execute("INSERT INTO log (batch, by) VALUES (?, ?)", (batch, by))
+
     # ---------- drawn shapes (shapes.py works them out) ----------
-    def save_shape(self, tool, removed, added, pivot, came_from, by):
+    def save_shape(self, tool, removed, added, pivot, came_from, by, contract=None):
         """One drawing operation. A new piece keeps what was entered on the pieces it came from, when they all agree."""
         batch, at = uuid.uuid4().hex, self._now()
         columns = ("rid", "batch", "uid") + VALUES + PLACE + ("by", "at")
@@ -191,6 +287,9 @@ class Edits:
             db.execute("INSERT INTO shapes (batch, tool, removed, added, pivot, by, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                        (batch, tool, json.dumps(removed), json.dumps(added, ensure_ascii=False),
                         json.dumps(pivot) if pivot else "", by, at))
+            if contract:                                   # (uid, geometry, attributes) of an added contract
+                db.execute("INSERT INTO new_contracts (batch, uid, geom, attrs, by, at) VALUES (?, ?, ?, ?, ?, ?)",
+                           (batch, *contract, by, at))
             db.execute("INSERT INTO log (batch, by) VALUES (?, ?)", (batch, by))
 
     def shape_ops(self):
@@ -199,15 +298,27 @@ class Edits:
         return [{"batch": r["batch"], "tool": r["tool"], "removed": json.loads(r["removed"]), "added": json.loads(r["added"]),
                  "pivot": json.loads(r["pivot"]) if r["pivot"] else None, "by": r["by"], "at": r["at"]} for r in rows]
 
+    def new_contracts(self):
+        with self._db() as db:
+            rows = db.execute("SELECT * FROM new_contracts WHERE undone_at IS NULL ORDER BY seq").fetchall()
+        return [dict(json.loads(r["attrs"]), uid=r["uid"], geom=r["geom"], batch=r["batch"], by=r["by"], at=r["at"])
+                for r in rows]
+
     # ---------- undo ----------
-    def undo(self, by):
+    def undo(self, by, contract=None):
         """Take back this person's last save. Refused if somebody else changed the same thing after it.
         Returns (records of the fields it touched, holder names, whether shapes changed)."""
         refusal = Refused("ما ينفع التراجع: انعدل نفس الشي بعدك")
         with self._db() as db:
-            last = db.execute("SELECT batch FROM log WHERE by = ? AND undone_at IS NULL ORDER BY seq DESC LIMIT 1", (by,)).fetchone()
+            if contract is None:
+                last = db.execute("SELECT batch FROM log WHERE by = ? AND undone_at IS NULL AND imported IS NULL "
+                                  "ORDER BY seq DESC LIMIT 1",
+                                  (by,)).fetchone()
+            else:                                          # taking an added contract away again, however old it is
+                last = db.execute("SELECT batch FROM new_contracts WHERE uid = ? AND undone_at IS NULL", (contract,)).fetchone()
+                refusal = Refused("انعدلت قطع داخل هذا العقد بعد إضافته. تراجع عنها أولاً")
             if not last:
-                raise Refused("ما أكو شي تتراجع عنه")
+                raise Refused("ما أكو شي تتراجع عنه" if contract is None else "هذا مو عقد مضاف")
             batch = last["batch"]
             for table, key in (("labels", "uid"), ("holders", "contract_uid")):
                 if db.execute(f"SELECT COUNT(*) FROM {table} a JOIN {table} b ON a.{key} = b.{key} AND b.seq > a.seq "
@@ -223,8 +334,9 @@ class Edits:
                 if labelled or any(made & set(json.loads(r["removed"])) for r in later):
                     raise refusal
             at = self._now()
-            for table in ("labels", "holders", "shapes", "log"):
+            for table in TABLES:
                 db.execute(f"UPDATE {table} SET undone_at = ? WHERE batch = ?", (at, batch))
+            db.execute("UPDATE log SET undone_by = ? WHERE batch = ?", (by, batch))
             now = self._current(db, keys)
             return {k: now.get(k) for k in keys}, self._holders(db), bool(shape)
 

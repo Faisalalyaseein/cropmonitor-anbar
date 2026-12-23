@@ -93,7 +93,7 @@ def test_a_viewer_may_read_but_not_enter(editor):
 
 def test_holder_name_is_kept_apart_and_can_be_undone(editor):
     contract = json.loads(ask(editor, "/api/contracts")[2])["features"][0]["properties"]["id"]
-    assert post(editor, "/api/holder", {"contract": contract, "name": " اسم مدخل "})[2]["holders"] == {contract: "اسم مدخل"}
+    assert post(editor, "/api/holder", {"contract": contract, "name": " اسم مدخل "})[2]["holders"] == {contract: {"name": "اسم مدخل", "farmer": "", "number": ""}}
     assert post(editor, "/api/holder", {"contract": "nope", "name": "x"})[0] == 400
     served_names = [f["properties"]["holder"] for f in json.loads(ask(editor, "/api/contracts")[2])["features"]]
     assert "اسم مدخل" not in served_names                   # the prepared contracts are not rewritten
@@ -115,3 +115,27 @@ def test_labels_survive_a_restart_and_a_dated_copy_is_made(editor, tmp_path):
     assert Edits(old.path, old.crops, {}, old.contracts).orphans() == 2      # a new engine run dropped them
     empty = Edits(str(tmp_path / "empty.sqlite"), old.crops, {}, [])
     assert empty.backup(str(tmp_path / "none")) is None
+
+
+def test_contract_and_farmer_numbers_are_added_without_losing_the_name(editor):
+    contract = json.loads(ask(editor, "/api/contracts")[2])["features"][0]["properties"]["id"]
+    post(editor, "/api/holder", {"contract": contract, "name": "اسم مدخل"})
+    got = post(editor, "/api/holder", {"contract": contract, "farmer": " F-7 ", "number": "24/35"})[2]["holders"]
+    assert got == {contract: {"name": "اسم مدخل", "farmer": "F-7", "number": "24/35"}}
+    assert post(editor, "/api/holder", {"contract": contract})[0] == 400
+    assert post(editor, "/api/holder", {"contract": contract, "farmer": "x" * 41})[0] == 400
+    assert post(editor, "/api/undo", {})[2]["holders"] == {contract: {"name": "اسم مدخل", "farmer": "", "number": ""}}
+
+
+def test_an_older_edits_file_gets_the_new_columns(tmp_path):
+    import sqlite3
+    from dashboard.server.edits import Edits
+    path = tmp_path / "edits.sqlite"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE holders (seq INTEGER PRIMARY KEY AUTOINCREMENT, rid TEXT UNIQUE, batch TEXT, "
+               "contract_uid TEXT, name TEXT, by TEXT, at TEXT, undone_at TEXT)")
+    db.execute("INSERT INTO holders (rid, batch, contract_uid, name, by, at) VALUES ('r', 'b', 'c', 'قديم', 'x', 'y')")
+    db.commit(); db.close()
+    edits = Edits(str(path), [], {}, {"c"})
+    assert edits.all()[1] == {"c": {"name": "قديم", "farmer": "", "number": ""}}
+    assert edits.save_holder("c", None, "x", number="5")["c"] == {"name": "قديم", "farmer": "", "number": "5"}
