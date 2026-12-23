@@ -110,19 +110,41 @@ def download(ctx: Ctx, source=None):
     return len(todo)
 
 
+def cells(ctx: Ctx, bid):
+    """Row and column slices of one block in the run rasters, or None when the block lies outside them."""
+    n = int(round(ctx.block_m / ANC))
+    b = block_bounds(bid, ctx.block_m)
+    c0 = int(round((b[0] - ctx.bounds[0]) / ANC)); r0 = int(round((ctx.bounds[3] - b[3]) / ANC))
+    if r0 < 0 or c0 < 0 or r0 + n > ctx.h_a or c0 + n > ctx.w_a:
+        return None
+    return slice(r0, r0 + n), slice(c0, c0 + n)
+
+
+def left_out(plan):
+    """Blocks of the area that this run does not analyse (skipped as empty or without farms, or not on this computer)."""
+    sm = getattr(plan, "smart", None) or {}
+    out = list(getattr(plan, "skipped", None) or [])
+    if sm.get("mode") == "on":
+        out += [b for b, d in sm["decisions"].items() if d["action"] == "skip"]
+    return out
+
+
 def run(ctx: Ctx, source=None):
     """Download what is missing, then lay the block tiles into one raster each over the run area."""
     download(ctx, source)
-    n = int(round(ctx.block_m / ANC))
     wet = np.zeros((len(WET_NAMES), ctx.h_a, ctx.w_a), np.uint8)
     dem = np.full((ctx.h_a, ctx.w_a), -9999.0, np.float32)
     for bid in ctx.plan.blocks:
-        b = block_bounds(bid, ctx.block_m)
-        c0 = int(round((b[0] - ctx.bounds[0]) / ANC)); r0 = int(round((ctx.bounds[3] - b[3]) / ANC))
+        rows, cols = cells(ctx, bid)
         with rasterio.open(tile_path(ctx, "wet20", bid)) as s:
-            wet[:, r0:r0 + n, c0:c0 + n] = s.read()
+            wet[:, rows, cols] = s.read()
         with rasterio.open(tile_path(ctx, "dem20", bid)) as s:
-            dem[r0:r0 + n, c0:c0 + n] = s.read(1)
+            dem[rows, cols] = s.read(1)
+    for bid in left_out(ctx.plan):       # elevation of left-out blocks keeps stream beds continuous; only if already on this computer, never downloaded for it
+        at = cells(ctx, bid)
+        if at and os.path.exists(tile_path(ctx, "dem20", bid)):
+            with rasterio.open(tile_path(ctx, "dem20", bid)) as s:
+                dem[at] = s.read(1)
     write_raster(ctx.path("wet_sources_20m.tif"), [x for x in wet], ctx.tf_a, ctx.crs, "uint8", 255, WET_NAMES)
     write_raster(ctx.path("dem_20m.tif"), dem, ctx.tf_a, ctx.crs, "float32", -9999.0)
     ctx.say("ancillary", f"water / land cover and DEM laid over {len(ctx.plan.blocks)} blocks (DEM valid {100 * float((dem > -9000).mean()):.0f}%)")

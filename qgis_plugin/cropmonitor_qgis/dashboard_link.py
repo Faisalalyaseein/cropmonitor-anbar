@@ -92,6 +92,49 @@ def contracts_ok(path: str, spec: dict) -> bool:
     return False
 
 
+def contracts_spec() -> dict:
+    """The contracts setting of this computer (file, layer, columns), without writing anything."""
+    saved = _read_json(os.path.join(data_dir(), "dashboard.json"))
+    template = _read_json(os.path.join(code_root(), "dashboard", "dashboard.json"))
+    return dict(saved.get("contracts") or template.get("contracts") or {})
+
+
+def contract_layers(path: str, spec: dict):
+    """The polygon layers of a GeoPackage that hold contracts: the configured one first, then any with a parcel number."""
+    if not path or not path.lower().endswith(".gpkg") or not os.path.isfile(path):
+        return
+    def load(name):
+        layer = QgsVectorLayer(f"{path}|layername={name}", "contracts", "ogr")
+        return layer if layer.isValid() and layer.geometryType() == QgsWkbTypes.GeometryType.PolygonGeometry else None
+    first = spec.get("layer") or ""
+    if first and load(first):
+        yield load(first)
+    whole = QgsVectorLayer(path, "file", "ogr")
+    for item in (whole.dataProvider().subLayers() if whole.isValid() else []):
+        name = item.split(QgsDataProvider.sublayerSeparator())[1]
+        layer = load(name) if name != first else None
+        if layer is not None and any(f.name() in PARCEL_COLUMNS for f in layer.fields()):
+            yield layer
+
+
+def find_contracts_layer(results_dir: str, fits):
+    """The first contracts layer at hand for which fits(layer) is true: the file the dashboard uses, then the contracts file
+    in a usual place, then files open in the project (never an analysis output), or None."""
+    spec = contracts_spec()
+    folders = [QgsSettings().value("cropmonitor/contracts_dir", ""), data_dir(), os.path.dirname(results_dir), os.path.join(code_root(), "db")]
+    places = [spec.get("path", "")] + [os.path.join(folder, "agricontract_monitor.gpkg") for folder in folders if folder]
+    ours = [os.path.normcase(os.path.abspath(d)) + os.sep for d in (data_dir(), results_dir)]
+    for layer in QgsProject.instance().mapLayers().values():
+        p = layer.source().split("|")[0]
+        if os.path.basename(p) not in ("result.gpkg", "analysis.gpkg") and not any(os.path.normcase(os.path.abspath(p)).startswith(o) for o in ours):
+            places.append(p)
+    for path in dict.fromkeys(places):
+        for layer in contract_layers(path, spec):
+            if fits(layer):
+                return layer
+    return None
+
+
 def find_contracts(spec: dict, results_dir: str) -> str:
     """A usable contracts file that is already at hand: open in this QGIS project, or in a usual place."""
     ours = os.path.normcase(os.path.abspath(data_dir())) + os.sep              # our own outputs are not the source

@@ -121,7 +121,7 @@ def run(ctx) -> dict:
     F = F[shapely.intersects(F.geometry.values, ctx.aoi.geometry)].reset_index(drop=True)
     nf = spec.get("name_field")
     named = bool(nf and nf in F.columns)
-    F["farm"] = _unique(_labels(F[nf])) if named else ["farm_" + str(i + 1) for i in range(len(F))]
+    F["farm"] = pd.Series(_unique(_labels(F[nf])) if named else ["farm_" + str(i + 1) for i in range(len(F))], index=F.index, dtype=object)   # text even when no farm is inside the area
     F = F[["farm", "geometry"]]
     if nf and not named:
         ctx.say("farms", f"WARNING: the name field '{nf}' is not a column of the farms layer: farms are named farm_1, farm_2, ... Choose a real field (for example the plot number).")

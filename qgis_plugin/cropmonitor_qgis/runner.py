@@ -3,7 +3,7 @@ import json
 import os
 import re
 
-from qgis.core import QgsProject, QgsVectorFileWriter
+from qgis.core import QgsCoordinateTransform, QgsFeatureRequest, QgsGeometry, QgsProject, QgsVectorFileWriter, QgsVectorLayer
 from qgis.PyQt.QtCore import QObject, QProcess, pyqtSignal
 
 from . import paths
@@ -20,6 +20,26 @@ EXTRA_GROUPS = {"water": ("ndwi", "mndwi", "ndmi"), "chloro": ("ndre",), "soil":
 
 def extra_names(groups) -> list:
     return sorted({n for g in groups or () for n in EXTRA_GROUPS[g]})
+
+
+def farms_touch_area(spec: dict) -> bool:
+    """False only when no polygon of the farm layer touches the chosen area, which means the wrong layer was chosen (another district)."""
+    if spec["kind"] == "layer":
+        area = spec["layer"]
+        feats = area.selectedFeatures() if spec.get("selected_only") else area.getFeatures()
+    else:
+        layer, field = paths.ADMIN_LAYERS[spec["kind"]]
+        area = QgsVectorLayer(f"{paths.ADMIN_GPKG}|layername={layer}", "area", "ogr")
+        feats = [f for f in area.getFeatures() if str(f[field]) in spec["names"]]
+    geom = QgsGeometry.unaryUnion([f.geometry() for f in feats])
+    farms = spec["farm_layer"]
+    if geom.isEmpty() or not area.crs().isValid() or not farms.crs().isValid():
+        return True                                   # cannot tell: do not stand in the way
+    geom.transform(QgsCoordinateTransform(area.crs(), farms.crs(), QgsProject.instance()))
+    engine = QgsGeometry.createGeometryEngine(geom.constGet())
+    engine.prepareGeometry()
+    request = QgsFeatureRequest().setFilterRect(geom.boundingBox()).setNoAttributes()
+    return any(f.hasGeometry() and engine.intersects(f.geometry().constGet()) for f in farms.getFeatures(request))
 
 
 def build_config(spec: dict) -> str:

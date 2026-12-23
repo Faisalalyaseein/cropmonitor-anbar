@@ -13,6 +13,7 @@ import shapely
 from rasterio import features
 from scipy import ndimage as ndi
 
+from .ancillary import cells
 from .ctx import ANC, Ctx, write_raster
 
 
@@ -29,7 +30,8 @@ def run(ctx: Ctx):
     p = ctx.params["wadi"]
     h, w = ctx.h_a, ctx.w_a
     with rasterio.open(ctx.path("dem_20m.tif")) as s:
-        dem_ok = float((s.read(1) > -9000).mean())
+        valid = s.read(1) > -9000
+    dem_ok = float(np.mean([valid[cells(ctx, b)].mean() for b in ctx.plan.blocks]))     # over the analysed blocks, not the whole rectangle
     if dem_ok < 0.5:
         raise ValueError(f"the DEM covers only {100 * dem_ok:.0f}% of the area, too little for the wadi test")
     acc = flow(ctx.path("dem_20m.tif"))

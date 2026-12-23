@@ -14,9 +14,9 @@ from qgis.PyQt.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateE
                                  QTextBrowser, QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 
 from . import env_manager, paths, results
-from .dashboard_link import DashboardLink
+from .dashboard_link import DashboardLink, contract_layers, contracts_spec, find_contracts_layer
 from .i18n import LANGS, TEXT, lang, set_lang, t
-from .runner import EXTRA_GROUPS, Job, build_config
+from .runner import EXTRA_GROUPS, Job, build_config, farms_touch_area
 
 MIN_QGIS = 33400
 VIEWER_ESRI = "https://livingatlas.arcgis.com/sentinel2explorer/"      # Esri Sentinel-2 Explorer
@@ -524,9 +524,37 @@ class Panel(QDockWidget):
         items.sort()
         self.picker.set_items(items); self.picker.retext()
 
+    def _use_farm_layer(self, layer):
+        """Puts the layer on the map (once) and selects it, with the contract id as the farm name."""
+        same = next((x for x in QgsProject.instance().mapLayers().values() if x.source() == layer.source()), None)
+        if same is None:
+            layer.setName(t("farms_contracts_name"))
+            QgsProject.instance().addMapLayer(layer)
+        layer = same or layer
+        self.cmb_farms.setLayer(layer)
+        if layer.fields().indexOf("unit_uuid") >= 0:
+            self.cmb_farm_field.setField("unit_uuid")
+        return layer
+
+    def _load_contracts(self, spec, old):
+        """The contracts layer that covers the chosen area, selected in place of `old`; None when no contracts file is at hand."""
+        found = find_contracts_layer(spec["results_dir"], lambda layer: farms_touch_area(dict(spec, farm_layer=layer)))
+        if found is None:
+            return None
+        source = os.path.basename(found.source().split("|")[0])
+        layer = self._use_farm_layer(found)
+        self._farm_note = t("farms_switched" if old is not None else "farms_loaded", old=old.name() if old is not None else "", p=source)
+        self.log.appendPlainText(self._farm_note)
+        return layer
+
     def add_farm_file(self):
         fn, _ = QFileDialog.getOpenFileName(self, "", os.path.expanduser("~"), "Vector (*.gpkg *.shp *.geojson *.json *.kml);;All (*.*)")
         if not fn:
+            return
+        contracts = next(contract_layers(fn, contracts_spec()), None)          # a contracts file holds several layers: take the right one
+        if contracts is not None:
+            QgsSettings().setValue("cropmonitor/contracts_dir", os.path.dirname(fn))
+            self._use_farm_layer(contracts)
             return
         vl = QgsVectorLayer(fn, os.path.splitext(os.path.basename(fn))[0], "ogr")
         if not vl.isValid() or vl.geometryType() != 2:
@@ -680,8 +708,14 @@ class Panel(QDockWidget):
                 raise ValueError(t("need_area"))
             spec["names"] = names
         fl = self.cmb_farms.currentLayer()
+        self._farm_note = ""
+        wrong = fl is not None and not farms_touch_area(dict(spec, farm_layer=fl))
+        if wrong or (fl is None and spec["smart"] == "farms"):          # a wrong or missing farm layer: take the contracts file ourselves
+            fl = self._load_contracts(spec, fl) or fl
         if fl is not None:
             spec.update(farm_layer=fl, farm_field=self.cmb_farm_field.currentField())
+            if not farms_touch_area(spec):
+                raise ValueError(t("farms_outside", name=fl.name()))
         elif spec["smart"] == "farms":
             raise ValueError(t("farms_only_needs_layer"))
         os.makedirs(spec["cache_dir"], exist_ok=True); os.makedirs(spec["results_dir"], exist_ok=True)
@@ -734,7 +768,7 @@ class Panel(QDockWidget):
         cfg = self._ready()
         if not cfg:
             return
-        self.log.clear(); self._status(lambda: "..."); self._now(None)
+        self.log.clear(); self._farm_note and self.log.appendPlainText(self._farm_note); self._status(lambda: "..."); self._now(None)
         self.job = Job(self); self.job.start(["plan", "--config", cfg, "--json"], json_lines=False)
         self.job.done.connect(lambda code, j=self.job: self._plan_done(code, j))
 
@@ -789,7 +823,7 @@ class Panel(QDockWidget):
         if not cfg:
             return
         self.cfg_path = cfg
-        self.log.clear(); self.n_total = 1; self.n_done = 0
+        self.log.clear(); self._farm_note and self.log.appendPlainText(self._farm_note); self.n_total = 1; self.n_done = 0
         self.bar.setRange(0, 0); self._status(lambda: t("running")); self._now(None); self._stopped = False
         self.btn_run.setEnabled(False); self.btn_plan.setEnabled(False); self.btn_stop.setEnabled(True)
         self.job = Job(self)
