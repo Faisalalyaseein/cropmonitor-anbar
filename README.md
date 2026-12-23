@@ -24,7 +24,8 @@ QGIS plugin and Python tool that maps cultivated land and centre-pivot irrigatio
 On first run press **Install components** (internet, about 5 to 10 minutes, once per computer).
 
 ## User guide (Arabic)
-`docs/CropMonitor_UserGuide_ar_231226_v5.pdf` (also `.docx`).
+- Short illustrated guide (start here): `docs/CropMonitor_UserGuide_ar_231226_v6.pdf` (also `.docx`). Its screenshots use invented contracts and names.
+- Full guide (options, indices, file structure): `docs/CropMonitor_UserGuide_ar_231226_v5.pdf` (also `.docx`).
 
 ## The dashboard
 It runs on your computer only (`http://127.0.0.1:8765/`) and uses your own contracts file (GeoPackage): the plugin finds it or asks for it, and checks it before using it. The dashboard also opens without one; inside and outside contracts are then not worked out, and the "Contracts file" button adds it later. Contract holder names shown before real ones are entered are invented and marked "(تجريبي)". There is **no sign-in** by default: anyone using the computer can open and edit it. Accounts and roles exist in the code and are switched on with `"login": true` in `dashboard.json`; do not put the dashboard on a network without them, HTTPS and a developer's review. The background map layers are fetched from Esri and OpenStreetMap. The logos in `dashboard/web/img` belong to their owners and are not covered by the licence. Third-party notices: Leaflet (`dashboard/web/vendor/leaflet/LICENSE.txt`), Cairo font (`dashboard/web/fonts/OFL_Cairo.txt`).
