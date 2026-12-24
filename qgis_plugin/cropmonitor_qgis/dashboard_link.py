@@ -161,7 +161,7 @@ def is_stale(results_dir: str) -> bool:
 def old_data() -> bool:
     """True when the data was prepared by an older version (no true-colour pictures, no names from the register)."""
     manifest = _read_json(os.path.join(data_dir(), "manifest.json"))
-    return bool(manifest) and manifest.get("format", 1) < 5
+    return bool(manifest) and manifest.get("format", 1) < 7
 
 
 def contracts_changed(contracts: str) -> bool:

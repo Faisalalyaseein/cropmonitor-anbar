@@ -85,7 +85,8 @@ def contract_tables(rows, runs, events, changed):
             seasons.append({"contract_uid": uid, "contract_no": largest.contract_no, "year": int(year), "season": season,
                             "planted_dunum": round(got * 4, 1), "area_dunum": round(total * 4, 1), "planted_pct": pct,
                             "planted_after_edits_dunum": round(min(total * 4, max(0.0, got * 4 + changed.get((uid, year, season), 0.0))), 1),
-                            "status": part.status.iloc[0] if len(part) == 1 else _status(pct),
+                            "status": part.status.iloc[0] if len(part) == 1 else
+                            "outside_run" if pct < 10 and (part.status == "outside_run").any() else _status(pct),
                             "areas": ", ".join(sorted(part.run_area)),
                             "image_start": min((r["image_start"] for r in seen), default=""),
                             "image_end": max((r["image_end"] for r in seen), default="")})

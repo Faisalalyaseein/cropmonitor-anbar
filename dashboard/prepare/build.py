@@ -21,6 +21,7 @@ import shapely
 
 from .ndvi import make_copy, make_truecolor
 from .runs import pick_runs
+from .seasons import SEEN_MIN, contract_seen, label_pieces, to_review
 
 CRS = 32638
 CULTIVATED = (1, 2, 3)
@@ -454,12 +455,18 @@ def prepare(cfg, say=print):
         checks.extend(check_areas(r, P))
         fields.append(P)
         if known:
-            states.append(contract_state(r, G, C_run, aoi))
+            state = contract_state(r, G, C_run, aoi)
+            of = C_run.set_index("contract_uid", drop=False)
+            state["seen_pct"] = contract_seen(r, of[~of.index.duplicated()].loc[state.contract_uid], aoi)
+            never = (state.seen_pct < SEEN_MIN * 100) & (state.status == "not_planted")
+            state.loc[never, "status"] = "outside_run"       # ground the run never saw is not "not planted"
+            states.append(state)
         say(f"  {len(G)} polygons -> {len(P)} pieces, {len(C_run)} contracts in the area")
 
     P = gpd.GeoDataFrame(pd.concat(fields, ignore_index=True), crs=CRS)
     P = place_names(P, nahiyas, {r["run"]: r["area"] for r in runs if r["layer"] == "nahiya_adm3"})
     P["dist_river_m"] = river_distance(P, river)
+    P = to_review(label_pieces(P, runs, say))
     of_contract = C.set_index("contract_uid")[["sector_no", "sector_name", "parcel_no"]]
     P = P.join(of_contract, on="contract_uid")
     if not P.uid.is_unique:
@@ -494,7 +501,7 @@ def prepare(cfg, say=print):
 
     manifest = {
         "made": dt.datetime.now().isoformat(timespec="seconds"),
-        "format": 5,          # 2: true colour, 3: names and numbers, 4: division and type, 5: file number and ifraz
+        "format": 7,          # 2: true colour, 3: names and numbers, 4: division and type, 5: file number and ifraz, 6: seasons, 7: NDVI values and review of permanent candidates
         "fields_file": "fields.gpkg",
         "contracts_file": contracts_file,
         "contracts_source": cfg["contracts"]["path"],      # the plugin prepares again when this changes

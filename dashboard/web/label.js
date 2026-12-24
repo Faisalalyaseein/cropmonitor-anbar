@@ -99,10 +99,11 @@ function fieldCard(list) {
       <dt>النمط الآلي</dt><dd>${p.pv ? `محور مرسوم، حجم ${p.pv} دونم (الخضرة المكشوفة بداخله ${fmt(dunum(p.green))} دونم)` : CLASSES[p.k] || p.k}</dd>
       ${p.ed ? `<dt>تعديل الشكل</dt><dd>${p.pv ? 'رسم محور' : SHAPE_CHANGE[p.ed]}، <bdi>${esc(p.who)}</bdi>، <bdi>${esc((p.at || '').slice(0, 16))}</bdi>${p.src ? '، ' + esc(p.src) : ''}</dd>` : ''}
       <dt>تاريخ الصور</dt><dd><bdi>${esc(run.image_start)}</bdi> إلى <bdi>${esc(run.image_end)}</bdi></dd>
-      <dt>البعد عن الفرات</dt><dd><bdi>${(p.d / 1000).toFixed(1)}</bdi> كم</dd>${contractRows(contract)}</dl>`;
+      <dt>البعد عن الفرات</dt><dd><bdi>${(p.d / 1000).toFixed(1)}</bdi> كم</dd>${twoSeasons(run.year) && isCrop(p) ? `<dt>الشتوي والصيفي</dt><dd>${seasonTag(seasonKey(p))}</dd>` : ''}${contractRows(contract)}</dl>`;
     if (l) info += `<p class="note">سجله <bdi>${esc(l.by)}</bdi> في <bdi>${esc(l.at.slice(0, 16))}</bdi>: ${esc(l.source)}، ${esc(l.confidence)}، تاريخ المشاهدة <bdi>${esc(l.observed)}</bdi></p>`;
     const why = (p.r || '').split(',').filter(Boolean).map(r => `<span class="chip">${REASONS[r] || esc(r)}</span>`).join('');
     if (why && certOf(p) !== 'done') body += `<div class="ct">يحتاج تأكيد لأن:</div><div>${why}</div>`;
+    body += greenRows(p);
   }
   if (!isAdmin()) body += `<p class="note">${me.role === 'viewer' ? 'للعرض فقط. التصنيف للأدمن.' : 'للتصنيف أو تعديل الشكل اختر «شغل» فوق.'}</p>`;
   else {
@@ -180,7 +181,9 @@ function save(change, checked) {
   armed = ''; asking = null;
   const sent = Object.fromEntries(Object.entries({...entry, ...(checked && checked.source ? {source: checked.source} : {})}).filter(([, v]) => v));
   send('labels', {uids: list.map(f => f.p.id), change, entry: sent})
-    .then(({records}) => { applyRecords(records); saved = `✓ انحفظ ${list.length > 1 ? 'لـ ' + fmt(list.length) + ' حقل' : ''}`; afterChange(); toast(saved); })
+    .then(({records, followed, larger}) => { applyRecords(records); saved = `✓ انحفظ${list.length > 1 ? ' لـ ' + fmt(list.length) + ' حقل' : ''}`
+      + (followed ? `، وانطبق على ${fmt(followed)} قطعة بالموسم الثاني` : '') + (larger ? '. بالموسم الثاني القطعة أكبر، فما انطبق عليها' : '');
+      afterChange(); toast(saved); })
     .catch(err => { saved = err.message; card(); });
 }
 function undo() {

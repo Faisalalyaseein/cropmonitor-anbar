@@ -179,9 +179,10 @@ class Edits:
         out["note"] = out.get("note", "")[:500] if "note" in out else None
         return {k: v for k, v in out.items() if v is not None}
 
-    def save(self, uids, change, entry, by):
+    def save(self, uids, change, entry, by, also=None):
         """Apply `change` (what was tapped) to the fields; `entry` is the source, confidence and date that go with it.
-        What a field already had and is not part of this change stays."""
+        What a field already had and is not part of this change stays.
+        `also`: {field: change} saved with it and taken back with it (the other season of a permanent cover)."""
         if not isinstance(uids, list) or not uids or len(uids) > MAX_FIELDS or not all(isinstance(u, str) for u in uids):
             raise Refused(f"اختار من 1 إلى {MAX_FIELDS} حقل")
         uids = list(dict.fromkeys(uids))
@@ -191,17 +192,20 @@ class Edits:
         entry = self._clean(entry) if entry else {}
         if not set(entry) <= {"observed", "source", "confidence"}:
             raise Refused("طلب غير صحيح")
+        also = {uid: self._clean(c) for uid, c in (also or {}).items() if uid in self.pieces and uid not in uids}
         batch, at = uuid.uuid4().hex, self._now()
         columns = ("rid", "batch", "uid") + VALUES + PLACE + ("by", "at")
         with self._db() as db:
-            before = self._current(db, uids)
+            before = self._current(db, uids + list(also))
             rows = []
-            for uid in uids:
+            for uid in uids + list(also):
                 place = self.pieces[uid]
                 old = before.get(uid, {})
                 value = {k: old.get(k, "") for k in VALUES}
                 value.update(entry)
-                value.update(change)
+                value.update(also.get(uid, change))
+                if uid in also and not value["note"]:
+                    value["note"] = "من تصنيف القطعة بالموسم الثاني"
                 value["source"] = value["source"] or SOURCES[0]             # the weakest source unless said otherwise
                 value["confidence"] = value["confidence"] or CONFIDENCE[0]
                 value["observed"] = value["observed"] or place["image_end"]
@@ -209,7 +213,7 @@ class Edits:
                             + [place[k] for k in PLACE] + [by, at])
             db.executemany(f"INSERT INTO labels ({', '.join(columns)}) VALUES ({','.join('?' * len(columns))})", rows)
             db.execute("INSERT INTO log (batch, by) VALUES (?, ?)", (batch, by))
-            return self._current(db, uids)
+            return self._current(db, uids + list(also))
 
     def save_holder(self, contract_uid, name, by, farmer=None, number=None, file=None, ifraz=None):
         """Who holds a contract and its numbers. What is left out (None) stays as it was; "" takes it away."""

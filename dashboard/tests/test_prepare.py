@@ -201,7 +201,7 @@ def test_true_colour_is_taken_from_the_download_cache(world):
             dst.write(np.full(size, value, "uint8"), band)
     cfg = load_config(world / "dashboard.json")
     m = prepare(cfg, say=lambda *_: None)
-    assert m["format"] == 5 and m["runs"][0]["truecolor"] == "tc/Test_new.tif"
+    assert m["format"] == 7 and m["runs"][0]["truecolor"] == "tc/Test_new.tif"
     data = Data(cfg)
     meta = json.loads(data.json["meta"])["runs"][0]
     assert meta["truecolor"] and meta["ndvi"] and meta["bounds"] and meta["name"]

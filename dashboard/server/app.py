@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import handover
 from .accounts import RANK, Refused
 from .edits import EVENTS
-from .shapes import Shapes
+from .shapes import Shapes, follow
 
 WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -265,10 +265,15 @@ class Handler(BaseHTTPRequestHandler):
                 return
             edits = self.server.edits
             if path == "/api/labels":
-                records = edits.save(body.get("uids"), body.get("change"), body.get("entry"), by=user["username"])
+                uids, change = body.get("uids"), body.get("change")
+                also, larger = {}, 0
+                if isinstance(uids, list) and isinstance(change, dict) and all(isinstance(u, str) for u in uids):
+                    with self.server.shapes.lock:
+                        also, larger = follow(self.server.shapes.current, uids, change, edits.all()[0])
+                records = edits.save(uids, change, body.get("entry"), by=user["username"], also=also)
                 with self.server.shapes.lock:
                     self.server.shapes.export()              # the GeoPackage copy carries the labels too
-                return self._json(HTTPStatus.OK, {"records": records})
+                return self._json(HTTPStatus.OK, {"records": records, "followed": len(set(records) - set(uids)), "larger": larger})
             if path == "/api/holder":
                 return self._json(HTTPStatus.OK, {"holders": edits.save_holder(body.get("contract"), body.get("name"), by=user["username"],
                                                                                farmer=body.get("farmer"), number=body.get("number"),

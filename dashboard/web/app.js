@@ -9,7 +9,7 @@ const dunum = ha => ha * 4;                       // the engine's unit: 1 ha = 4
 
 const CLASSES = {1: 'محور مؤكد', 2: 'محور محتمل', 3: 'خضرة أخرى', 10: 'طحالب على الماء', 11: 'خضرة حضرية', 12: 'رسم يدوي'};
 const REASONS = {pivot_probable: 'محور محتمل', near_water: 'قريب من الماء', reed: 'قصب وبردي محتمل', wetland: 'أرض رطبة',
-  wadi: 'مسار وادي', evergreen: 'دائم الخضرة', outside: 'خارج العقود'};
+  wadi: 'مسار وادي', evergreen: 'دائم الخضرة', outside: 'خارج العقود', allyear: 'أخضر شتاء وصيف'};
 const STATE = {planted: ['مزروع', '#00695C'], partial: ['جزئياً', '#FF8F00'], not_planted: ['غير مزروع', '#D50000']};
 const stateOf = st => STATE[st] || ['غير محلل', '#78909C'];      // a contract added where no run has looked yet
 const MODES = {
@@ -17,6 +17,7 @@ const MODES = {
     ['field', 'خضرة أخرى', '#009E73'], ['other', 'مو محسوبة (طحالب، حضرية، أو مو زرع)', '#9E9E9E']],
     of: p => patternOf(p)},
   irr: {name: 'لوّن حسب نوع الري', cats: [], of: p => irrOf(p)},              // lists come with the labels, at start
+  sea: {name: 'لوّن حسب المواسم', cats: [], of: p => seasonKey(p)},         // only when a year has both seasons
   crop: {name: 'لوّن حسب المحصول', cats: [], of: p => { const k = cropKey(p);
     return k === 'none' ? 'none' : MODES.crop.cats.some(c => c[0] === k) ? k : 'notcrop'; }},
 };
@@ -31,7 +32,7 @@ const on = k => $(`[data-l=${k}]`).checked;
 
 /* ---------- what is shown ---------- */
 const runInfo = run => meta.runs.find(r => r.run === run) || {};
-const inSeason = run => { const r = runInfo(run); return String(r.year) === $('#year').value && r.season === $('#season').value; };
+const inSeason = (run, season = $('#season').value) => { const r = runInfo(run); return String(r.year) === $('#year').value && r.season === season; };
 const inPlace = n => {
   const q = $('#f-qadaa').value, v = $('#f-nahia').value;
   return (!v || n === v) && (!q || meta.places.some(p => p.nahia === n && p.qadaa === q));
@@ -40,13 +41,14 @@ const seasonRuns = () => meta.runs.filter(r => inSeason(r.run));
 const period = () => $('#year').value + '|' + $('#season').value;
 const placesNow = () => meta.places.filter(p => p.periods.includes(period()));    // analysed in the chosen season
 const filterState = () => ({crop: $('#f-crop').value, sec: $('#f-sec').value, in: $('#f-in').value, st: $('#f-st').value, irr: $('#f-irr').value,
-  k: $('#f-k').value, cert: $('#f-c').value, view: $('#f-view').checked});
+  k: $('#f-k').value, sea: $('#f-sea').value, cert: $('#f-c').value, view: $('#f-view').checked});
 const sectionKey = p => `${p.n}|${p.sec || ''}|${p.secn || ''}`;
 const inSection = p => !$('#f-sec').value || (p.in !== 0 && sectionKey(p) === $('#f-sec').value);
 /* The filters above both pages. `anyPlace` leaves out the place filters (to compare places), `view` applies "what the map shows". */
-function passes(f, {anyPlace = false, view = false} = {}) {
+function passes(f, {anyPlace = false, view = false, season, anySeason = false} = {}) {
   const p = f.p, s = filterState();
-  if (!inSeason(p.run) || (!anyPlace && !(inPlace(p.n) && inSection(p)))) return false;
+  if (!anySeason && !passesSeason(p, s.sea)) return false;
+  if (!inSeason(p.run, season) || (!anyPlace && !(inPlace(p.n) && inSection(p)))) return false;
   if ((s.in === 'in' && !p.in) || (s.in === 'out' && p.in) || (s.in === 'mostly' && (p.in || p.pin >= 50))) return false;
   if ((s.st && p.st !== s.st) || (s.k && MODES.pat.of(p) !== s.k) || (s.cert && certOf(p) !== s.cert) || (s.crop && cropKey(p) !== s.crop)) return false;
   if (s.irr && (s.irr === 'spray' ? !['pivot', 'sprinkler'].includes(irrOf(p)) : irrOf(p) !== s.irr)) return false;
@@ -210,7 +212,7 @@ function sectionOptions() {
 
 /* ---------- pages ---------- */
 /* The filters that sit behind «فلاتر أكثر»; a chosen one shows as a chip while they are folded away. */
-const MORE_FILTERS = ['#f-sec', '#f-st', '#f-irr', '#f-k', '#f-c'];
+const MORE_FILTERS = ['#f-sec', '#f-st', '#f-irr', '#f-k', '#f-sea', '#f-c'];
 function filterChips() {
   const open = $('#filters').classList.contains('open');
   const set = MORE_FILTERS.filter(id => $(id).value);
@@ -298,6 +300,9 @@ async function start() {
   MODES.crop.cats = [...lists.crops.map((c, i) => ['ANN:' + c, c, CROPC[i % 5]]), ['notcrop', 'مو محصول موسمي', '#8D6E63'], ['none', 'غير مصنّف', '#9E9E9E']];
   options($('#f-crop'), [...lists.crops.map(c => ['ANN:' + c, c]), ...Object.entries(lists.classes).filter(([k]) => k !== 'ANN'), ['none', 'غير مصنّف']], 'الكل');
   options($('#f-irr'), [['spray', 'محوري أو مرشات'], ...Object.entries(lists.irrigation)], 'الكل');
+  if (anyTwoSeasons()) MODES.sea.cats = [...Object.entries(SEASONS).map(([k, v]) => [k, ...v]), ['none', 'مو زرع', '#CFD8DC']];
+  else { delete MODES.sea; $('#f-sea').closest('label').hidden = true; }
+  options($('#f-sea'), Object.entries(SEASONS).map(([k, v]) => [k, v[0]]), 'الكل');
   map = L.map('map', {zoomControl: false, preferCanvas: true});
   map.attributionControl.setPrefix('Leaflet');
   extra.renderer = L.canvas({padding: .4});
@@ -388,7 +393,7 @@ async function start() {
   for (const id of ['#year', '#season']) $(id).addEventListener('change', periodChanged);
   $('#f-qadaa').addEventListener('change', () => { nahiaOptions(); placeChanged(); });
   $('#f-nahia').addEventListener('change', placeChanged);
-  for (const id of ['#f-sec', '#f-in', '#f-st', '#f-irr', '#f-k', '#f-c', '#f-crop', '#f-view']) $(id).addEventListener('change', () => { closeCard(); refresh(); });
+  for (const id of ['#f-sec', '#f-in', '#f-st', '#f-irr', '#f-k', '#f-sea', '#f-c', '#f-crop', '#f-view']) $(id).addEventListener('change', () => { closeCard(); refresh(); });
   $('#more').onclick = () => {
     const open = $('#filters').classList.toggle('open');
     $('#more').classList.toggle('on', open); $('#more').setAttribute('aria-expanded', open);
@@ -402,7 +407,7 @@ async function start() {
   $$('[data-mode]').forEach(b => b.addEventListener('click', () => setMode(b.dataset.mode === 'work')));
   $('#preset').onclick = () => { $('#f-in').value = 'mostly'; $('#f-irr').value = 'spray'; closeCard(); refresh(); };
   $('#clear').onclick = () => {
-    for (const id of ['#f-qadaa', '#f-in', '#f-st', '#f-irr', '#f-k', '#f-c', '#f-crop']) $(id).value = '';
+    for (const id of ['#f-qadaa', '#f-in', '#f-st', '#f-irr', '#f-k', '#f-sea', '#f-c', '#f-crop']) $(id).value = '';
     $('#f-view').checked = false; nahiaOptions(); placeChanged();
   };
   $('#nav-stats').onclick = () => showPage('stats');

@@ -2,7 +2,7 @@
 /* The contracts page: find a contract by holder, numbers, section or parcel; its card, its history, its printout.
    Declarations only; app.js starts it. */
 
-const REG = {text: '', sec: '', par: '', nahia: '', st: '', chosen: '', said: '', bad: false, adding: false};
+const REG = {text: '', sec: '', par: '', nahia: '', st: '', sea: '', chosen: '', said: '', bad: false, adding: false};
 let moves = {}, moveKinds = [];              // contract id -> its transactions; the kinds the server accepts
 const SEASON = {winter: 'شتوي', summer: 'صيفي'};
 const REG_LIMIT = 100;
@@ -11,7 +11,7 @@ const plain = v => String(v ?? '').trim().toLowerCase().replace(/[\u064B-\u0652\
   .replace(/[أإآ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
 const tidy = v => String(v ?? '').replace(/\.0$/, '');                       // numbers that the source holds as 12.0
 const innerNo = id => id.slice(-7).toUpperCase();
-const stateOfPct = pct => pct >= 50 ? 'planted' : pct >= 10 ? 'partial' : 'not_planted';
+const stateOfPct = (pct, seen) => pct >= 50 ? 'planted' : pct >= 10 ? 'partial' : seen !== null && seen < 80 ? 'outside_run' : 'not_planted';
 const stateTag = st => `<span class="st" style="background:${stateOf(st)[1]}">${stateOf(st)[0]}</span>`;
 const nahiaAr = n => (meta.places.find(x => x.nahia === n) || {}).nahia_ar
   || (geo.nahiyas && (geo.nahiyas.features.find(f => f.properties.name === n) || {properties: {}}).properties.ar) || n || 'غير معروفة';
@@ -26,14 +26,15 @@ function registerList() {
     let e = byId.get(p.id);
     if (!e) byId.set(p.id, e = {id: p.id, p, rows: new Map()});
     const key = p.y + '|' + p.s;
-    const r = e.rows.get(key) || {y: p.y, s: p.s, ha: 0, got: 0, n: 0, part: c};
-    r.ha += p.ha; r.got += p.got; r.n += 1;
+    const r = e.rows.get(key) || {y: p.y, s: p.s, ha: 0, got: 0, n: 0, sh: 0, part: c};
+    r.ha += p.ha; r.got += p.got; r.n += 1; r.sh += (p.seen ?? 100) * p.ha;
     if (p.ha >= r.part.p.ha) r.part = c;                       // a contract crossing two areas: show its larger part
     e.rows.set(key, r);
   }
   for (const e of byId.values()) for (const r of e.rows.values()) {
     r.pct = r.n === 1 ? r.part.p.pct : Math.round(1000 * r.got / r.ha) / 10;
-    r.st = r.n === 1 ? r.part.p.st : stateOfPct(r.pct);
+    r.seen = r.ha ? r.sh / r.ha : null;
+    r.st = r.n === 1 ? r.part.p.st : stateOfPct(r.pct, r.seen);
   }
   return [...byId.values()];
 }
@@ -41,6 +42,7 @@ const contractHistory = e => [...e.rows.values()].sort((a, b) => b.y - a.y || a.
 
 function searched() {
   const q = plain(REG.text), sec = plain(tidy(REG.sec)), par = plain(tidy(REG.par));
+  const year = $('#year').value, summers = REG.sea ? summerByContract(year) : null;
   return registerList().filter(e => {
     const p = e.p, now = e.rows.get(period());
     if (q && !([p.number, p.holder, p.file, p.farmer].some(v => plain(v).includes(q)) || innerNo(e.id).toLowerCase() === q)) return false;
@@ -48,6 +50,7 @@ function searched() {
     if (sec && !(no === sec || no.startsWith(sec + ' ') || (!/^\d+$/.test(sec) && (no.includes(sec) || plain(p.secn).includes(sec))))) return false;
     if (par && plain(tidy(p.par)) !== par) return false;
     if (REG.nahia && p.n !== REG.nahia) return false;
+    if (REG.sea) { const c = contractYear(e, year, summers); if (REG.sea === 'perm' ? !c.perm : c.state !== REG.sea) return false; }
     return !REG.st || (now && now.st === REG.st);
   }).sort((a, b) => !tidy(a.p.sec) - !tidy(b.p.sec) || tidy(a.p.sec).localeCompare(tidy(b.p.sec), 'ar', {numeric: true})   // no section: last
     || !tidy(a.p.par) - !tidy(b.p.par) || tidy(a.p.par).localeCompare(tidy(b.p.par), 'ar', {numeric: true}));
@@ -138,7 +141,7 @@ function regCard(e) {
   el.innerHTML = `<h3>${holderText(p)}</h3>
     <div class="regtop">${regSketch(r.part)}${regFacts(e, r)}</div>
     <p class="note">الرسم: حدود العقد، والأخضر هو المزروع داخله بالموسم ${SEASON[r.s]} ${r.y}.</p>
-    ${regHistory(e, true)}${addedRows(p)}
+    ${seasonStrip(e)}${regHistory(e, true)}${addedRows(p)}
     <div class="acts"><button type="button" class="on" data-show="${r.y}|${r.s}">أرني على الخارطة</button><button type="button" data-print>🖨️ خارطة العقد للطباعة</button>${own}</div>
     ${!isAdmin() ? (me.role === 'viewer' ? '' : '<p class="note">لإدخال الاسم والأرقام اختر «شغل» فوق.</p>') : `<form id="reg-form" data-id="${esc(e.id)}">${input('name', 'اسم المتعاقد', p.sample ? '' : p.holder, p.sample ? 'الاسم الحالي تجريبي' : '')}
       ${input('number', 'رقم العقد', p.number || '')}${input('file', 'رقم الإضبارة', p.file || '')}${input('ifraz', 'الإفراز', p.ifraz || '')}${input('farmer', 'رقم المزارع', p.farmer || '')}<button>حفظ</button></form>`}
@@ -151,11 +154,12 @@ function renderRegister() {
     const field = (id, label, value, type = 'search') => `<label>${label}<input id="${id}" type="${type}" value="${esc(value)}" autocomplete="off"></label>`;
     $('#reg').innerHTML = `<div class="regbar">${field('reg-q', 'رقم العقد، المتعاقد، الإضبارة، أو رقم المزارع', REG.text)}${field('reg-sec', 'المقاطعة', REG.sec)}${field('reg-par', 'القطعة', REG.par)}
         <label>الناحية<select id="reg-n"><option value="">كل النواحي المحللة</option>${[...new Set(contracts.map(c => c.p.n))].map(n => `<option value="${esc(n)}">${esc(nahiaAr(n))}</option>`).join('')}</select></label>
+        ${anyTwoSeasons() ? `<label>الشتوي والصيفي<select id="reg-sea"><option value="">الكل</option>${Object.entries(YEAR_STATE).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join('')}<option value="perm">فيه مرشح دائم</option></select></label>` : ''}
         <label>حالة العقد<select id="reg-st"><option value="">الكل</option>${Object.entries(STATE).map(([k, s]) => `<option value="${k}">${s[0]}</option>`).join('')}</select></label></div>
-      <p class="note"><span id="reg-count"></span> · البحث يشمل العقود داخل المناطق المحللة بس. ${contracts.some(c => c.p.sample) ? 'الأسماء المؤشرة «تجريبي» مو حقيقية.' : ''}</p>
+      <p class="note"><button type="button" data-csv>⬇ القائمة CSV</button> <span id="reg-count"></span> · البحث يشمل العقود داخل المناطق المحللة بس. ${contracts.some(c => c.p.sample) ? 'الأسماء المؤشرة «تجريبي» مو حقيقية.' : ''}</p>
       <div class="regcols"><div class="regbox"><table><thead><tr><th>رقم العقد</th><th>المتعاقد</th><th>المقاطعة / القطعة</th><th>دونم</th><th>الناحية</th><th>الحالة</th></tr></thead><tbody id="reg-rows"></tbody></table></div>
         <div class="regbox" id="reg-card"></div></div>`;
-    $('#reg-n').value = REG.nahia; $('#reg-st').value = REG.st;
+    $('#reg-n').value = REG.nahia; $('#reg-st').value = REG.st; if ($('#reg-sea')) $('#reg-sea').value = REG.sea;
   }
   regRows();
 }
@@ -177,7 +181,7 @@ function regShow(id, key) {
 function registerEvents() {
   const el = $('#reg');
   el.addEventListener('input', e => {
-    const key = {'reg-q': 'text', 'reg-sec': 'sec', 'reg-par': 'par', 'reg-n': 'nahia', 'reg-st': 'st'}[e.target.id];
+    const key = {'reg-q': 'text', 'reg-sec': 'sec', 'reg-par': 'par', 'reg-n': 'nahia', 'reg-st': 'st', 'reg-sea': 'sea'}[e.target.id];
     if (key) { REG[key] = e.target.value; REG.said = ''; REG.adding = false; regRows(); }
   });
   const choose = e => {
@@ -188,6 +192,7 @@ function registerEvents() {
     const show = e.target.closest('[data-show]');
     if (show) return regShow(REG.chosen, show.dataset.show);
     if (e.target.closest('[data-print]')) return openSheet(REG.chosen);
+    if (e.target.closest('[data-csv]')) return registerCsv();
     if (e.target.closest('[data-undo]')) return undo();
     if (e.target.closest('#move-box > summary')) { REG.adding = !$('#move-box').open; return; }
     const remove = e.target.closest('[data-remove]');

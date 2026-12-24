@@ -24,7 +24,8 @@ RAMP = [(-0.2, "5b4b38"), (0.0, "b9a47a"), (0.1, "e8dfc0"), (0.2, "f6f0a8"), (0.
 FIELD_COLUMNS = {"id": "uid", "k": "class_code", "in": "inside", "f": "is_field", "c": "certainty", "r": "reasons",
                  "irr": "irr_auto", "ha": "area_ha", "n": "nahia", "q": "qadaa", "sec": "sector_no", "secn": "sector_name",
                  "par": "parcel_no", "d": "dist_river_m", "run": "run", "cu": "contract_uid", "st": "status",
-                 "g": "parent_id", "pin": "parent_inside_pct"}
+                 "g": "parent_id", "pin": "parent_inside_pct", "sp": "season_pattern", "pm": "permanent",
+                 "nw": "ndvi_winter", "ns": "ndvi_summer", "nj": "ndvi_jan"}
 
 
 # Sentinel-2's ready-made true colour hits the top of red and green over bright desert, which shows as a flat yellow.
@@ -91,6 +92,11 @@ class Data:
         nahiyas = gpd.read_file(cfg["admin"], layer="nahiya_adm3")
         qadaas = gpd.read_file(cfg["admin"], layer="qadaa_adm2")
         river = gpd.read_file(cfg["river"])
+        for column in ("season_pattern", "permanent", "ndvi_winter", "ndvi_summer", "ndvi_jan"):     # older data
+            if column not in fields:
+                fields[column] = None
+        if "seen_pct" not in contracts:
+            contracts["seen_pct"] = None
         if self.manifest["contracts_file"]:
             fields = self._with_contract_status(fields, contracts)
         else:
@@ -118,7 +124,7 @@ class Data:
             "fields": features(fields, FIELD_COLUMNS, decimals=4),            # 2 decimals would lose about 10 ha in total
             "contracts": features(contracts, {
                 "id": "contract_uid", "st": "status", "pct": "cultivated_pct", "ha": "area_in_run_ha", "got": "cultivated_ha",
-                "a": "run_area", "y": "year", "s": "season", "n": "nahia", "holder": "holder_name", "sample": "is_sample", "cn": "contract_no", "fn": "farmer_no", "fno": "file_no", "ifz": "ifraz", "div": "division", "ct": "contract_type", "par": "parcel_no", "sec": "sector_no", "secn": "sector_name", "dec": "declared_dunum"}),
+                "a": "run_area", "y": "year", "s": "season", "seen": "seen_pct", "n": "nahia", "holder": "holder_name", "sample": "is_sample", "cn": "contract_no", "fn": "farmer_no", "fno": "file_no", "ifz": "ifraz", "div": "division", "ct": "contract_type", "par": "parcel_no", "sec": "sector_no", "secn": "sector_name", "dec": "declared_dunum"}),
             "nahiyas": features(nahiyas.to_crs(32638), {"name": "adm3_name", "ar": "adm3_name1", "q": "adm2_name"}),
             "qadaas": features(qadaas.to_crs(32638), {"name": "adm2_name", "ar": "adm2_name1"}),
             "river": features(river.to_crs(32638), {"name": "name"}),

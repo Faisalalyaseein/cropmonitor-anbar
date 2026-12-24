@@ -277,7 +277,8 @@ def draw(pieces, ring, contracts, nahiyas, river, min_field_ha):
                    "parent_inside_pct": 0.0 if outside else 100.0, "status": None if outside else row.status,
                    "sector_no": None if outside else row.sector_no, "sector_name": None if outside else row.sector_name,
                    "parcel_no": None if outside else row.parcel_no,
-                   "reasons": "",
+                   "reasons": "", "season_pattern": "unknown", "permanent": 0,
+                   "ndvi_winter": None, "ndvi_summer": None, "ndvi_jan": None,
                    "dist_river_m": round(float(shapely.distance(geom, river)), 1)}
         place = nahiyas[nahiyas.intersects(inner)]
         if len(place):
@@ -286,6 +287,64 @@ def draw(pieces, ring, contracts, nahiyas, river, min_field_ha):
                            qadaa=found["adm2_name"], qadaa_ar=found["adm2_name1"])
         added.append(piece(near, geom, min_field_ha, **changes))
     return added
+
+
+# ---------- a permanent cover is the same in both seasons ----------
+
+PERMANENT_CLASSES = ("PER", "REE", "NAT")
+PERMANENT_CROPS = ("برسيم وجت",)
+MOSTLY = 0.6                              # this much of the other season's piece lies inside the one that was classified
+
+
+def is_permanent(cls, crop):
+    return cls in PERMANENT_CLASSES or (cls == "ANN" and crop in PERMANENT_CROPS)
+
+
+def twins(pieces, uid):
+    """The other season's pieces of the same year on the same ground as `uid`: (those mostly inside it, how many only
+    touch it in part). A large field is never settled by a small patch of it."""
+    mine = pieces.get(uid)
+    if not mine:
+        return [], 0
+    inside, partly = [], 0
+    for other, r in pieces.items():
+        if r["year"] != mine["year"] or r["season"] == mine["season"] or r["class_code"] not in CROP_CLASSES:
+            continue
+        if not r["geometry"].intersects(mine["geometry"]):
+            continue
+        shared = r["geometry"].intersection(mine["geometry"]).area
+        if shared >= MOSTLY * r["geometry"].area:
+            inside.append(other)
+        elif shared >= MOSTLY * mine["geometry"].area:
+            partly += 1
+    return inside, partly
+
+
+def follow(pieces, uids, change, before):
+    """What a classification does to the other season. `before`: the labels as they were.
+    Returns ({uid: change to apply to it}, how many candidates had only a larger piece in the other season)."""
+    if "cls" not in change:
+        return {}, 0
+    now = (change["cls"], change.get("crop", ""))
+    out, larger = {}, 0
+    for uid in uids:
+        mine = pieces.get(uid)
+        old = before.get(uid) or {}
+        was = (old.get("cls", ""), old.get("crop", ""))
+        settles = bool(mine) and mine.get("permanent") == 1 and is_permanent(*now)
+        if not settles and not is_permanent(*was):
+            continue
+        inside, partly = twins(pieces, uid)
+        for other in inside:
+            theirs = before.get(other) or {}
+            label = (theirs.get("cls", ""), theirs.get("crop", ""))
+            followed = is_permanent(*was) and label == was          # it got its label from this piece last time
+            if other in uids or not (followed or (settles and label[0] in ("", "UND"))):
+                continue                                             # what a person said about it stays
+            out[other] = change if is_permanent(*now) else {"cls": "UND"}
+        if settles and not inside and partly:
+            larger += 1
+    return out, larger
 
 
 # ---------- the saved operations ----------
@@ -380,7 +439,8 @@ class Shapes:
         if not records:
             return {"type": "FeatureCollection", "features": []}
         frame = gpd.GeoDataFrame(list(records), geometry="geometry", crs=CRS)
-        for column in ("pivot_size", "green_ha"):             # only drawn pivots carry them
+        for column in ("pivot_size", "green_ha", "season_pattern", "permanent", "ndvi_winter", "ndvi_summer",
+                       "ndvi_jan"):                                          # not every piece carries them
             if column not in frame.columns:
                 frame[column] = None
         made = [self.how.get(r["uid"], {}) for r in records]

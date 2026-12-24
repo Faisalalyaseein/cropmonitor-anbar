@@ -213,6 +213,7 @@ function renderStats() {
       ${kpi('search', fmt(review), 'حقل يحتاج مراجعة', done ? `<bdi>${fmt(done)}</bdi> تمت مراجعته` : '')}
     </div>
     ${statsMap(everywhere)}
+    ${seasonBox()}
     <div class="thirds">
       <div class="box contracts-only"><h3>داخل العقود وخارجها (دونم)</h3>${stacked([['داخل العقود', inContracts, '#008F75'], ['خارج العقود', outside, '#E65100']])}
         <h3 class="next">العقود حسب الحالة (عدد)</h3>${stacked(Object.entries(STATE).map(([k, v]) => [v[0], state(k), v[1]]))}
@@ -244,6 +245,15 @@ function statsClick(e) {
   if (t.dataset.level) { STATS.level = t.dataset.level; return renderStats(); }
   if ('extent' in t.dataset) { STATS.all = !STATS.all; return renderStats(); }
   if (t.dataset.act === 'map') return showOnMap();
+  if ('permcsv' in t.dataset) return permCsv();
+  const sea = t.closest('[data-sea]');
+  if (sea) {                      // the tile's season and pattern, then the map
+    const [key, season] = sea.dataset.sea.split('|');
+    if ($('#season').value !== season) { $('#season').value = season; $('#season').dispatchEvent(new Event('change')); }
+    $('#f-sea').value = key; showOnMap();
+    if (mode !== 'sea') { mode = 'sea'; hidden.clear(); legend(); render(); }
+    return;
+  }
   const fold = t.closest('summary');
   if (fold) { STATS.details = !fold.parentElement.open; return; }       // kept when the page is drawn again
   const bar = t.closest('[data-set]'), row = t.closest('[data-nahia]'), region = t.closest('[data-r]');
