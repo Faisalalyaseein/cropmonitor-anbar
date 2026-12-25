@@ -231,7 +231,8 @@ function setMode(work) {
   $('#multi').hidden = $('#undo').hidden = $('#shape').hidden = !isAdmin();
   $('#add-contract').hidden = !isAdmin() || !meta.has_contracts;
   $('#handover').hidden = !isAdmin();
-  if (!isAdmin()) handToggle(false);
+  $('#visit-btn').hidden = !isAdmin();
+  if (!isAdmin()) { handToggle(false); visitToggle(false); }
   if (!isAdmin() && NC.open === 'add') ncPanel('add');
   $$('[data-area]').forEach(b => { b.hidden = !isAdmin(); });
   if (!isAdmin() && areaKind) setArea('');
@@ -322,7 +323,7 @@ async function start() {
   baseFields = fields = f.features.map(x => shape(x, false));
   contracts = c.features.map(x => shape(x, true));
   shapes = L.layerGroup().addTo(map);
-  applyShapes(entered.shapes); applyRecords(entered.labels); applyHolders(entered.holders); applyMoves(entered.events); moveKinds = entered.lists.events;
+  applyShapes(entered.shapes); applyRecords(entered.labels); applyHolders(entered.holders); applyMoves(entered.events); applyVisits(entered.visits); moveKinds = entered.lists.events;
 
   const outlines = () => {                              // the places analysed in the chosen season are drawn stronger
     const analysed = new Set(placesNow().map(p => p.nahia));
@@ -414,7 +415,7 @@ async function start() {
   $('#nav-map').onclick = () => showPage('map');
   $('#nav-reg').onclick = () => showPage('reg');
   $('#nav-reg').hidden = !meta.has_contracts;
-  registerEvents(); sheetEvents(); newContractEvents(); handEvents();
+  registerEvents(); sheetEvents(); newContractEvents(); handEvents(); visitEvents();
   if (location.hash.startsWith("#map=") && meta.has_contracts) {       // a link straight to one contract's map
     showPage("reg"); openSheet(decodeURIComponent(location.hash.slice(5)));
   }

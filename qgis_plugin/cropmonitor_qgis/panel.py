@@ -13,7 +13,7 @@ from qgis.PyQt.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateE
                                  QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QStackedWidget, QTabWidget,
                                  QTextBrowser, QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 
-from . import env_manager, paths, results
+from . import env_manager, paths, preflight, results
 from .dashboard_link import DashboardLink, contract_layers, contracts_spec, find_contracts_layer
 from .i18n import LANGS, TEXT, lang, set_lang, t
 from .runner import EXTRA_GROUPS, Job, build_config, farms_touch_area
@@ -719,6 +719,7 @@ class Panel(QDockWidget):
         elif spec["smart"] == "farms":
             raise ValueError(t("farms_only_needs_layer"))
         os.makedirs(spec["cache_dir"], exist_ok=True); os.makedirs(spec["results_dir"], exist_ok=True)
+        self._last_spec = spec
         return spec
 
     def _ready(self):
@@ -818,12 +819,87 @@ class Panel(QDockWidget):
             L.append(t("plan_extra", n=p["n_extra_missing"], names=", ".join(p.get("extra_indices", []))))
         return "\n".join(L)
 
+    # ------------------------------------------------------------ check, then run
     def run(self):
+        """One click: check the images, blocks and disk first; start at once when nothing is wrong."""
         cfg = self._ready()
         if not cfg:
             return
+        self._stopped = False
+        self.log.clear(); self._farm_note and self.log.appendPlainText(self._farm_note)
+        self.bar.setRange(0, 0); self._status(lambda: t("pf_wait")); self._now(None)
+        self.btn_run.setEnabled(False); self.btn_plan.setEnabled(False); self.btn_stop.setEnabled(True)
+        spec = dict(self._last_spec)
+        if spec.get("offline"):
+            return self._check_blocks(cfg, spec, None)
+        self.job = Job(self); self.job.start(["availability", "--config", cfg], json_lines=False)
+        self.job.done.connect(lambda code, j=self.job: self._check_blocks(cfg, spec, j))
+
+    def _check_blocks(self, cfg, spec, asked):
+        if self._stopped:
+            return self._check_over()
+        try:
+            found = json.loads(asked.stdout) if asked is not None else None
+        except ValueError:
+            found = None
+        self.job = Job(self); self.job.start(["plan", "--config", cfg, "--json"], json_lines=False)
+        self.job.done.connect(lambda code, j=self.job: self._checked(cfg, spec, found, j))
+
+    def _check_over(self):
+        self.btn_run.setEnabled(True); self.btn_plan.setEnabled(True); self.btn_stop.setEnabled(False)
+        self.bar.setRange(0, 1); self.bar.setValue(0)
+
+    def _checked(self, cfg, spec, found, job):
+        if self._stopped:
+            return self._check_over()
+        try:
+            plan = json.loads(job.stdout)
+        except ValueError:
+            m = job.stderr_tail[-1] if job.stderr_tail else job.stdout[-200:]
+            self._check_over(); self._status(lambda: t("error", m=self._friendly(m))); return
+        issues = self._issues(spec, plan, found)
+        self.log.appendPlainText(self._issue_text(issues))
+        if any(level != "note" for level, _, _ in issues):
+            answer = self._ask_run(spec, issues)
+            if answer == "fix":
+                self._check_over()
+                self.cmb_smart.setCurrentIndex(self.cmb_smart.findData("farms"))
+                return self.run()
+            if answer != "go":
+                self._check_over(); self._status(lambda: self._issue_text(issues)); return
+        self._start_run(cfg)
+
+    def _issues(self, spec, plan, found):
+        about = {"smart": spec.get("smart"), "has_farms": spec.get("farm_layer") is not None}
+        return preflight.checks(about, plan, found, preflight.free_mb(spec["cache_dir"]))
+
+    @staticmethod
+    def _issue_text(issues):
+        if not any(level != "note" for level, _, _ in issues):
+            lines = [t("pf_ok")]
+        else:
+            lines = [t("pf_block_head" if any(level == "block" for level, _, _ in issues) else "pf_warn_head")]
+        mark = {"block": "✗", "warn": "⚠", "note": "•"}
+        lines += [f"{mark[level]} {t(key, **values)}" for level, key, values in sorted(issues, key=lambda i: list(mark).index(i[0]))]
+        return "\n".join(lines)
+
+    def _ask_run(self, spec, issues):
+        """'go', 'fix' (switch to the farm blocks only) or None. A blocking problem leaves only Cancel and a fix."""
+        blocked = any(level == "block" for level, _, _ in issues)
+        box = QMessageBox(QMessageBox.Icon.Critical if blocked else QMessageBox.Icon.Warning, t("pf_title"), self._issue_text(issues), parent=self)
+        box.setLayoutDirection(Qt.LayoutDirection.RightToLeft if lang() == "ar" else Qt.LayoutDirection.LeftToRight)
+        buttons = {}
+        if any(key == "pf_scan_farms" for _, key, _ in issues):
+            buttons[box.addButton(t("pf_fix_farms"), QMessageBox.ButtonRole.AcceptRole)] = "fix"
+        if not blocked:
+            buttons[box.addButton(t("pf_go"), QMessageBox.ButtonRole.AcceptRole)] = "go"
+        box.addButton(t("pf_cancel"), QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        return buttons.get(box.clickedButton())
+
+    def _start_run(self, cfg):
         self.cfg_path = cfg
-        self.log.clear(); self._farm_note and self.log.appendPlainText(self._farm_note); self.n_total = 1; self.n_done = 0
+        self.n_total = 1; self.n_done = 0
         self.bar.setRange(0, 0); self._status(lambda: t("running")); self._now(None); self._stopped = False
         self.btn_run.setEnabled(False); self.btn_plan.setEnabled(False); self.btn_stop.setEnabled(True)
         self.job = Job(self)
@@ -890,7 +966,10 @@ class Panel(QDockWidget):
         self.btn_run.setEnabled(True); self.btn_plan.setEnabled(True); self.btn_stop.setEnabled(False)
         if code == 0 and self._finished_dir:
             self.bar.setRange(0, 1); self.bar.setValue(1)
-            self._status(lambda: t("finished")); self._now(None)
+            seen = preflight.coverage(self._finished_dir)
+            self._status(lambda: t("finished") + ("\n" + results.coverage_text(seen) if seen else "")); self._now(None)
+            if seen:
+                self.log.appendPlainText(results.coverage_text(seen))
             self.refresh_runs(select=os.path.basename(self._finished_dir))
             self.load_selected(); self.tabs.setCurrentIndex(1)
         elif code == 0 and getattr(self, "_smart_preview", None):          # 'show only': the list is the result, nothing else was made

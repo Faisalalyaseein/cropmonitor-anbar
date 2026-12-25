@@ -22,6 +22,7 @@
  <div><h1 id="title">الواقع الزراعي في الأنبار</h1><div class="sub" id="sub">المساحات المزروعة من صور الأقمار الصناعية</div></div>
  <nav><button id="nav-stats"><svg class="i"><use href="#i-chart"/></svg>الإحصائيات</button><button id="nav-map" class="on"><svg class="i"><use href="#i-map"/></svg>الخارطة</button><button id="nav-reg"><svg class="i"><use href="#i-doc"/></svg>العقود</button><button id="nav-users" hidden>المستخدمين</button></nav>
  <span class="sp"></span>
+ <button id="visit-btn" hidden title="قائمة زيارة للموبايل، واستيراد نتائجها">📱 زيارة</button>
  <button id="handover" hidden title="صدّر أو استورد اللي انكتب على الجهاز">🔁 تسليم</button>
  <span class="seg" id="mode" role="group" aria-label="الوضع"><button data-mode="" class="on" title="تصفح وبحث وطباعة">عرض</button><button data-mode="work" title="تصنيف الحقول وتعديلها وإدخال الأسماء">شغل</button></span>
  <select id="year" aria-label="السنة"></select>
@@ -30,6 +31,7 @@
   <span id="me-menu" hidden><span id="me-role" class="note"></span><a href="login.html#password">تغيير كلمة السر</a><button id="signout">خروج</button></span></span>
 </header>
 <div id="hand" hidden></div>
+<div id="visit" hidden></div>
 <div id="filters">
  <label>القضاء<select id="f-qadaa"></select></label>
  <label>الناحية<select id="f-nahia"></select></label>
@@ -109,8 +111,10 @@
 <script src="contracts.js"></script>
 <script src="seasons.js"></script>
 <script src="sheet.js"></script>
+<script src="report.js"></script>
 <script src="newcontract.js"></script>
 <script src="handover.js"></script>
+<script src="field.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

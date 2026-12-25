@@ -71,7 +71,7 @@ def cookie_of(server, username, password=PASSWORD):
     return headers["Set-Cookie"].split(";")[0]
 
 
-def ask(server, path, method="GET", host=None, headers=None, body=None, cookie=None, origin=True):
+def ask(server, path, method="GET", host=None, headers=None, body=None, cookie=None, origin=True, rawbody=None):
     port = server.server_address[1]
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     c.putrequest(method, path, skip_host=True, skip_accept_encoding=True)   # otherwise "identity" is sent first
@@ -80,8 +80,8 @@ def ask(server, path, method="GET", host=None, headers=None, body=None, cookie=N
     cookie = getattr(server, "cookie", "") if cookie is None else cookie
     if cookie:
         sent["Cookie"] = cookie
-    payload = None
-    if method == "POST":
+    payload = rawbody
+    if method == "POST" and rawbody is None:
         payload = json.dumps(body or {}).encode("utf-8")
         sent.setdefault("Content-Type", "application/json")
         sent["Content-Length"] = str(len(payload))

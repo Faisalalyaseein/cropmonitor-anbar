@@ -13,7 +13,7 @@ from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import handover
+from . import handover, visits
 from .accounts import RANK, Refused
 from .edits import EVENTS
 from .shapes import Shapes, follow
@@ -154,7 +154,7 @@ class Handler(BaseHTTPRequestHandler):
                 shapes = self.server.shapes
                 self._json(HTTPStatus.OK, {"lists": dict(edits.lists(), pivot_sizes=shapes.sizes, events=EVENTS),
                                            "labels": labels, "holders": holders, "shapes": shapes.state(),
-                                           "events": edits.events()})
+                                           "events": edits.events(), "visits": edits.visits()})
             return
         if name in self.server.data.json:
             if not self._refuse_data(user):
@@ -182,13 +182,35 @@ class Handler(BaseHTTPRequestHandler):
         edits = self.server.edits
         labels, holders = edits.all()
         return self._json(HTTPStatus.OK, {"report": report, "records": labels, "holders": holders, "events": edits.events(),
-                                          "shapes": self.server.shapes.state()})
+                                          "visits": edits.visits(), "shapes": self.server.shapes.state()})
+
+    def _take_visits(self):
+        """The field's answers: visits.gpkg, or the project folder zipped."""
+        length = self.headers.get("Content-Length") or "0"
+        if not length.isdigit() or not 0 < int(length) <= visits.MAX_BYTES:
+            return self._send(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, b"too large")
+        raw = self.rfile.read(int(length))
+        if not self._our_address() or self.headers.get("Origin") != f"http://{self.headers.get('Host')}":
+            return self._send(HTTPStatus.FORBIDDEN, b"forbidden")
+        if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/octet-stream":
+            return self._send(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, b"file only")
+        user = who(self)
+        if self._refuse_data(user, "admin"):
+            return
+        try:
+            report = visits.take(self.server.shapes, raw, user["username"], force=self.path.endswith("?force=1"))
+        except Refused as e:
+            return self._json(HTTPStatus.BAD_REQUEST, {"error": str(e)})
+        edits = self.server.edits
+        return self._json(HTTPStatus.OK, {"report": report, "records": edits.all()[0], "visits": edits.visits()})
 
     def do_POST(self):
         if self.path == "/api/handover":
             return self._take_package()
+        if self.path.split("?")[0] == "/api/visit/import":
+            return self._take_visits()
         length = self.headers.get("Content-Length") or "0"
-        limit = MAX_LABEL_BODY if self.path in ("/api/labels", "/api/shape", "/api/contract") else MAX_BODY
+        limit = MAX_LABEL_BODY if self.path in ("/api/labels", "/api/shape", "/api/contract", "/api/visit/export") else MAX_BODY
         if not length.isdigit() or int(length) > limit:
             return self._send(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, b"too large")
         raw = self.rfile.read(int(length))
@@ -241,6 +263,18 @@ class Handler(BaseHTTPRequestHandler):
             if self._refuse_data(user):
                 return
             return self._json(HTTPStatus.OK, self.server.shapes.locate(body))
+        if path == "/api/visit/export":
+            if self._refuse_data(user, "admin"):
+                return
+            out, filename = visits.pack(self.server.shapes, body.get("places"), body.get("year"), body.get("season"),
+                                        user["username"])
+            self.send_response(HTTPStatus.OK)
+            for key, value in (("Content-Type", "application/zip"), ("Content-Length", str(len(out))),
+                               ("Content-Disposition", f'attachment; filename="{filename}"'), ("Cache-Control", "no-store")):
+                self.send_header(key, value)
+            self.end_headers()
+            self.wfile.write(out)
+            return
         if path in ("/api/contract", "/api/contract/remove"):
             if self._refuse_data(user, "admin"):
                 return
@@ -288,7 +322,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(HTTPStatus.OK, {"done": done, "records": edits.all()[0], "shapes": shapes.state()})
             records, holders, was_shape = shapes.undo(by=user["username"])
             return self._json(HTTPStatus.OK, {"records": records, "holders": holders, "events": edits.events(),
-                                              "shapes": shapes.state() if was_shape else None})
+                                              "visits": edits.visits(), "shapes": shapes.state() if was_shape else None})
         return self._send(HTTPStatus.NOT_FOUND, b"not found")
 
     def _static(self, path):

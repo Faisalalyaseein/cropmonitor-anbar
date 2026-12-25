@@ -1,18 +1,18 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <plugins>
-  <pyqgis_plugin name="CropMonitor Anbar" version="0.8.17">
+  <pyqgis_plugin name="CropMonitor Anbar" version="0.8.19">
     <description>Winter-crop mapping from Sentinel-2 for Anbar (areas, pivots, review flags). Runs on your computer.</description>
-    <about>Pick a nahia or qadaa, press Run: the tool downloads Sentinel-2 images (once, shared between areas), finds cultivated land, pivots and doubtful areas, and loads the result in QGIS. A local web dashboard shows the results and each contract, lets a person classify and reshape fields, record contract events, print a contract map and pass the entries to another computer, and writes a corrected layer back to QGIS. Draft: thresholds are assumptions and no accuracy figure exists yet. English and Arabic interface.</about>
-    <version>0.8.17</version>
+    <about>Pick a nahia or qadaa, press Run: the tool downloads Sentinel-2 images (once, shared between areas), finds cultivated land, pivots and doubtful areas, and loads the result in QGIS. A local web dashboard shows the results and each contract, lets a person classify and reshape fields, record contract events, send a field visit list to phones (Mergin Maps) and take the answers back, print a season report and a contract map and pass the entries to another computer, and writes a corrected layer back to QGIS. Draft: thresholds are assumptions and no accuracy figure exists yet. English and Arabic interface.</about>
+    <version>0.8.19</version>
     <qgis_minimum_version>3.34</qgis_minimum_version>
     <qgis_maximum_version>4.99</qgis_maximum_version>
     <homepage>https://github.com/Faisalalyaseein/cropmonitor-anbar</homepage>
-    <file_name>cropmonitor_qgis_0.8.17.zip</file_name>
+    <file_name>cropmonitor_qgis_0.8.19.zip</file_name>
     <author_name>Faisal Alaa</author_name>
-    <download_url>https://github.com/Faisalalyaseein/cropmonitor-anbar/releases/download/v0.8.17/cropmonitor_qgis_0.8.17.zip</download_url>
+    <download_url>https://github.com/Faisalalyaseein/cropmonitor-anbar/releases/download/v0.8.19/cropmonitor_qgis_0.8.19.zip</download_url>
     <uploaded_by>Faisalalyaseein</uploaded_by>
     <create_date>2026-12-09</create_date>
-    <update_date>2026-12-23</update_date>
+    <update_date>2026-12-25</update_date>
     <experimental>True</experimental>
     <deprecated>False</deprecated>
     <tracker>https://github.com/Faisalalyaseein/cropmonitor-anbar/issues</tracker>

@@ -27,7 +27,11 @@ PLACE = ("run", "run_area", "year", "season", "contract_uid", "x", "y", "area_ha
 HOLDER = {"name": ("name", 100), "farmer": ("farmer_no", 40), "number": ("contract_no", 40), "file": ("file_no", 40),
           "ifraz": ("ifraz", 40)}
 EVENTS = ["عقد جديد", "تجديد", "تنازل (نقل لمتعاقد آخر)", "إفراز", "إلغاء", "تعديل آخر"]
-TABLES = ("labels", "holders", "shapes", "new_contracts", "events", "log")
+TABLES = ("labels", "holders", "shapes", "new_contracts", "events", "visits", "log")
+# one answer from the field (visits.py): what was asked about and what was seen there
+VISIT = ("vid", "kind", "uid", "contract_uid", "year", "season", "reached", "cls", "crop", "irr", "note", "photo",
+         "observer", "visited_at")
+VISIT_SAME = ("vid", "reached", "cls", "crop", "irr", "note", "photo", "visited_at")     # the same answer again
 
 
 def number_key(text):
@@ -66,6 +70,8 @@ class Edits:
             db.execute("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, rid TEXT UNIQUE, "
                        "batch TEXT, contract_uid TEXT, kind TEXT, from_name TEXT, to_name TEXT, date TEXT, doc_no TEXT, "
                        "note TEXT, by TEXT, at TEXT, undone_at TEXT)")
+            db.execute(f"CREATE TABLE IF NOT EXISTS visits (seq INTEGER PRIMARY KEY AUTOINCREMENT, rid TEXT UNIQUE, "
+                       f"batch TEXT, {', '.join(VISIT)}, by TEXT, at TEXT, undone_at TEXT)")
             db.execute("INSERT OR IGNORE INTO log (batch, by) SELECT batch, by FROM (SELECT batch, by, at FROM labels "
                        "WHERE undone_at IS NULL UNION SELECT batch, by, at FROM holders WHERE undone_at IS NULL) ORDER BY at")
 
@@ -214,6 +220,44 @@ class Edits:
             db.executemany(f"INSERT INTO labels ({', '.join(columns)}) VALUES ({','.join('?' * len(columns))})", rows)
             db.execute("INSERT INTO log (batch, by) VALUES (?, ?)", (batch, by))
             return self._current(db, uids + list(also))
+
+    # ---------- what the field brought back (visits.py) ----------
+    def visits(self):
+        """field id or contract id -> what visitors answered about it, oldest first."""
+        with self._db() as db:
+            rows = db.execute("SELECT * FROM visits WHERE undone_at IS NULL ORDER BY visited_at, seq").fetchall()
+        out = {}
+        for r in rows:
+            out.setdefault(r["uid"] if r["kind"] == "field" else r["contract_uid"], []).append(
+                dict({k: r[k] or "" for k in VISIT}, by=r["by"], at=r["at"]))
+        return out
+
+    def known_visits(self):
+        with self._db() as db:
+            rows = db.execute(f"SELECT {', '.join(VISIT_SAME)} FROM visits WHERE undone_at IS NULL").fetchall()
+        return {tuple(r[k] or "" for k in VISIT_SAME) for r in rows}
+
+    def save_visits(self, visits, labels, by):
+        """One import of field answers, taken back as one. `visits`: dicts with the keys of VISIT.
+        `labels`: (uid, change, entry) for the fields whose classification the answers set."""
+        batch, at = uuid.uuid4().hex, self._now()
+        columns = ("rid", "batch", "uid") + VALUES + PLACE + ("by", "at")
+        with self._db() as db:
+            before = self._current(db, [uid for uid, _, _ in labels])
+            rows = []
+            for uid, change, entry in labels:
+                place, old = self.pieces[uid], before.get(uid, {})
+                value = {k: old.get(k, "") for k in VALUES}
+                value.update(entry)
+                value.update(change)
+                value["observed"] = value["observed"] or place["image_end"]
+                rows.append([uuid.uuid4().hex, batch, uid] + [value[k] for k in VALUES]
+                            + [place[k] for k in PLACE] + [by, at])
+            db.executemany(f"INSERT INTO labels ({', '.join(columns)}) VALUES ({','.join('?' * len(columns))})", rows)
+            names = ("rid", "batch") + VISIT + ("by", "at")
+            db.executemany(f"INSERT INTO visits ({', '.join(names)}) VALUES ({','.join('?' * len(names))})",
+                           [[uuid.uuid4().hex, batch] + [v[k] for k in VISIT] + [by, at] for v in visits])
+            db.execute("INSERT INTO log (batch, by) VALUES (?, ?)", (batch, by))
 
     def save_holder(self, contract_uid, name, by, farmer=None, number=None, file=None, ifraz=None):
         """Who holds a contract and its numbers. What is left out (None) stays as it was; "" takes it away."""

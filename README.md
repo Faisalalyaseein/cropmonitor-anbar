@@ -2,14 +2,15 @@
 
 QGIS plugin and Python tool that maps cultivated land and centre-pivot irrigation circles from free Sentinel-2 images, for the Directorate of Agriculture and the Governorate of Anbar (Iraq). It runs on your own computer; the images and results stay there.
 
-**Status: draft (v0.8.17, experimental).** All thresholds are assumptions and no accuracy figure exists yet. Use the numbers to plan field checks, not as final statistics.
+**Status: draft (v0.8.19, experimental).** All thresholds are assumptions and no accuracy figure exists yet. Use the numbers to plan field checks, not as final statistics.
 
 ## What it gives you
 - Cultivated area (winter crops, April; summer crops are experimental) per nahia or qadaa or any polygon layer.
 - Detected pivot circles (confirmed and probable) and review flags (near water, reed, wadi, evergreen).
 - Optional: pivots per farm for a farms/contracts layer (kept on your computer, never uploaded).
 - An HTML report and an A4 map (PDF) per run. Arabic and English interface.
-- A web dashboard (new in 0.8, Arabic), opened from the Results tab: statistics and a map by year and season, filters, entering the crop and irrigation type of a field, cutting, merging and pivot circles, a contracts tab (search, one card per contract, history by season, contract events, adding a missing contract by coordinates, an A4 contract map), passing the entries to another computer by flash drive, and loading the corrected layer back into QGIS. The user guide (chapters 16 and 17) covers it and the file structure.
+- Before a run: one click checks images, blocks and disk space; after it: how many farms were not seen.
+- A web dashboard (new in 0.8, Arabic), opened from the Results tab: statistics and a map by year and season, filters, entering the crop and irrigation type of a field, cutting, merging and pivot circles, a contracts tab (search, one card per contract, history by season, contract events, adding a missing contract by coordinates, an A4 contract map), passing the entries to another computer by flash drive, and loading the corrected layer back into QGIS. Also a two page season report of a district or sub-district, and a field visit list sent to phones as a Mergin Maps project whose answers come back into the dashboard. The user guide (chapters 16 and 17) covers it and the file structure.
 
 ## Install (QGIS 3.34 or newer, including QGIS 4.4, Windows)
 **Option 1: add the repository once, get updates automatically**
@@ -18,7 +19,7 @@ QGIS plugin and Python tool that maps cultivated land and centre-pivot irrigatio
 3. Tick "Show also experimental plugins", then search "CropMonitor Anbar" and install.
 
 **Option 2: from a ZIP**
-1. Download `cropmonitor_qgis_0.8.17.zip` from [Releases](https://github.com/Faisalalyaseein/cropmonitor-anbar/releases/latest).
+1. Download `cropmonitor_qgis_0.8.19.zip` from [Releases](https://github.com/Faisalalyaseein/cropmonitor-anbar/releases/latest).
 2. QGIS > Plugins > Manage and Install Plugins > Install from ZIP.
 
 On first run press **Install components** (internet, about 5 to 10 minutes, once per computer).

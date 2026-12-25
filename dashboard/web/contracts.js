@@ -146,7 +146,7 @@ function regCard(e) {
     ${!isAdmin() ? (me.role === 'viewer' ? '' : '<p class="note">لإدخال الاسم والأرقام اختر «شغل» فوق.</p>') : `<form id="reg-form" data-id="${esc(e.id)}">${input('name', 'اسم المتعاقد', p.sample ? '' : p.holder, p.sample ? 'الاسم الحالي تجريبي' : '')}
       ${input('number', 'رقم العقد', p.number || '')}${input('file', 'رقم الإضبارة', p.file || '')}${input('ifraz', 'الإفراز', p.ifraz || '')}${input('farmer', 'رقم المزارع', p.farmer || '')}<button>حفظ</button></form>`}
     <p class="said ${REG.bad ? 'bad' : 'good'}" role="status">${esc(REG.said)}</p>
-    ${movesHtml(e)}`;
+    ${visitRows(e.id)}${movesHtml(e)}`;
 }
 
 function renderRegister() {

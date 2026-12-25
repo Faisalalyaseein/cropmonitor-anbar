@@ -205,6 +205,7 @@ function renderStats() {
   const scroll = page.scrollTop;
   const noTaps = s.in === 'out' || s.in === 'mostly';                 // no contract is shown then
   page.innerHTML = `<div class="grid">
+    <div class="full row rbtn"><button type="button" class="on" data-act="report">🖨️ تقرير الموسم</button><span class="note">صفحتين للطباعة، للقضاء أو الناحية أو المقاطعة المختارة</span></div>
     <div class="kpis">
       ${kpi('leaf', fmt(total), 'دونم مزروع', `<bdi>${fmt(planted.length)}</bdi> حقل (1 هكتار فأكثر)`)}
       ${!meta.has_contracts ? '' : kpi('out', fmt(outside), 'دونم خارج العقود', `محاور ومرشات برا العقود: <bdi>${fmt(pivotsOutside(L))}</bdi>`
@@ -245,6 +246,7 @@ function statsClick(e) {
   if (t.dataset.level) { STATS.level = t.dataset.level; return renderStats(); }
   if ('extent' in t.dataset) { STATS.all = !STATS.all; return renderStats(); }
   if (t.dataset.act === 'map') return showOnMap();
+  if (t.dataset.act === 'report') return openReport().catch(err => alert('ما انفتح التقرير: ' + err.message));
   if ('permcsv' in t.dataset) return permCsv();
   const sea = t.closest('[data-sea]');
   if (sea) {                      // the tile's season and pattern, then the map

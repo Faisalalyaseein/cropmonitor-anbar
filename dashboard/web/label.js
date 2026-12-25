@@ -81,7 +81,7 @@ function contractCard(c) {
     head: `🔒 عقد، قطعة ${esc(tidy(p.par))}`,
     tiles: [[stateOf(p.st)[0], 'حالة العقد'], [`<bdi>${fmt(dunum(p.ha))}</bdi> دونم`, 'مساحة العقد بالمنطقة']],
     body: `<dl><dt>المقاطعة</dt><dd>${sectorText(p)}</dd>${contractRows(c)}<dt>المزروع</dt><dd><bdi>${fmt(dunum(p.got))}</bdi> دونم</dd></dl>
-      ${addedRows(p)}<button type="button" data-sheet="${esc(p.id)}">🖨️ خارطة العقد للطباعة</button>
+      ${addedRows(p)}${visitRows(p.id)}<button type="button" data-sheet="${esc(p.id)}">🖨️ خارطة العقد للطباعة</button>
       ${isAdmin() ? holder + (pieces.length ? `<button type="button" data-pieces="${esc(p.id)}">صنف حقول هذا العقد (${pieces.length})</button>` : '') : ''}
       <p class="note">حدود العقد وبياناته مقفولة. حالة العقد محسوبة آلياً وما تتغير بالتصنيف.</p>`,
   };
@@ -104,6 +104,7 @@ function fieldCard(list) {
     const why = (p.r || '').split(',').filter(Boolean).map(r => `<span class="chip">${REASONS[r] || esc(r)}</span>`).join('');
     if (why && certOf(p) !== 'done') body += `<div class="ct">يحتاج تأكيد لأن:</div><div>${why}</div>`;
     body += greenRows(p);
+    info += visitRows(p.id);
   }
   if (!isAdmin()) body += `<p class="note">${me.role === 'viewer' ? 'للعرض فقط. التصنيف للأدمن.' : 'للتصنيف أو تعديل الشكل اختر «شغل» فوق.'}</p>`;
   else {
@@ -187,8 +188,8 @@ function save(change, checked) {
     .catch(err => { saved = err.message; card(); });
 }
 function undo() {
-  send('undo', {}).then(({records, holders, events, shapes: state}) => {
-    applyRecords(records); applyHolders(holders); applyMoves(events); if (state) applyShapes(state);
+  send('undo', {}).then(({records, holders, events, visits, shapes: state}) => {
+    applyRecords(records); applyHolders(holders); applyMoves(events); applyVisits(visits); if (state) applyShapes(state);
     if (page === 'reg') regRows();
     saved = '✓ تراجعنا عن آخر حفظ'; afterChange(); toolBar(); toast(saved); })
     .catch(err => { saved = err.message; card(); toast(err.message); });

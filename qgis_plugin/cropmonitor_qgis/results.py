@@ -15,6 +15,7 @@ except AttributeError:
     INTERPOLATED = QgsColorRampShader.Interpolated
 
 from . import paths
+from .preflight import coverage
 from .i18n import lang, t
 
 COLORS = {"pivot": "#1B7F3B", "pivot_probable": "#5DB85C", "field_other": "#B7DD6B", "algae_on_water": "#4F9BD9", "urban_green": "#9AA0A6"}
@@ -69,6 +70,13 @@ def numbers(run_dir: str) -> dict:
             "flags": {k: g("of which flagged: " + k) for k in ("near_water_check", "reed_marsh_candidate", "small_wetland", "evergreen_candidate", "wadi_candidate")}}
 
 
+def coverage_text(seen) -> str:
+    """One line about how much of the farm layer a run saw."""
+    if not seen["unseen"]:
+        return t("cov_ok", n=f"{seen['farms']:,}")
+    return t("cov_part", u=f"{seen['unseen']:,}", n=f"{seen['farms']:,}", i=f"{seen['unseen_idle']:,}")
+
+
 def summary_html(run_dir: str) -> str:
     n = numbers(run_dir)
     try:
@@ -96,6 +104,8 @@ def summary_html(run_dir: str) -> str:
     jan_note = "" if sm.get("jan_window") else f"<p><i>{t('sum_jan_off')}</i></p>"
     srcs = "".join(f"<li>{html.escape(s)}</li>" for s in sm.get("sources", []))
     d = "rtl" if lang() == "ar" else "ltr"
+    seen = coverage(run_dir)
+    cover = "" if not seen else f"<p style='color:{'#B91C1C' if seen['unseen'] else '#2E7D32'}'><b>{html.escape(coverage_text(seen))}</b></p>"
     try:
         meta = json.load(open(os.path.join(run_dir, "plugin_meta.json"), encoding="utf-8"))
     except Exception:
@@ -106,7 +116,7 @@ def summary_html(run_dir: str) -> str:
     if summer:
         ev = n["flags"].get("evergreen_candidate", 0)
         summer_note = f"<p style='color:#B45309'>{t('sum_summer_note', ha=fmt(max(n['cult'] - ev, 0)))}</p>"
-    return (f"<div dir='{d}'><h3>{title}</h3>{summer_note}"
+    return (f"<div dir='{d}'><h3>{title}</h3>{cover}{summer_note}"
             f"<p>{t('sum_area')}: {fmt(sm.get('aoi_area_ha', 0))} {ha}</p>"
             f"<table cellspacing='6'>{body}</table><p>{pv}</p>{farms_html}"
             f"<p><b>{t('sum_review')}</b>: {fmt(rev_total)} {ha}{pct}</p><ul>{flags or '<li>-</li>'}</ul>"

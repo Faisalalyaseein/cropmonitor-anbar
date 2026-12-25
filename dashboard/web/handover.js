@@ -36,7 +36,7 @@ async function takePackage(file) {
     const answer = await r.json().catch(() => ({}));
     if (r.status === 401) location.reload();
     if (!r.ok) throw new Error(answer.error || 'ما نجح الاستيراد');
-    applyRecords(answer.records); applyHolders(answer.holders); applyMoves(answer.events); applyShapes(answer.shapes);
+    applyRecords(answer.records); applyHolders(answer.holders); applyMoves(answer.events); applyVisits(answer.visits); applyShapes(answer.shapes);
     afterChange(); toolBar();
     if (page !== 'map') showPage(page);
     HAND.said = handReport(answer.report);
@@ -47,7 +47,7 @@ async function takePackage(file) {
 }
 
 function handEvents() {
-  $('#handover').onclick = () => { HAND.said = ''; handToggle($('#hand').hidden); };
+  $('#handover').onclick = () => { HAND.said = ''; visitToggle(false); handToggle($('#hand').hidden); };
   $('#hand').addEventListener('click', e => { if (e.target.closest('[data-hand=close]')) handToggle(false); });
   $('#hand').addEventListener('change', e => { if (e.target.id === 'hand-file' && e.target.files[0]) takePackage(e.target.files[0]); });
 }

@@ -22,7 +22,7 @@ footer: CropMonitor · الدليل المختصر
 ![التنصيب من ملف ZIP](shots6/q3-zip-n.png){w=15}
 
 1. اختر **Install from ZIP**.
-2. اضغط الزر وحدّد الملف `cropmonitor_qgis_0.8.17.zip`.
+2. اضغط الزر وحدّد الملف `cropmonitor_qgis_0.8.19.zip`.
 3. اضغط **Install Plugin**.
 
 > [!IMPORTANT] أول مرة فقط
@@ -184,6 +184,6 @@ footer: CropMonitor · الدليل المختصر
 | بالتعاون مع (In cooperation with) | ديوان محافظة الأنبار، ومديرية زراعة الأنبار |
 | إعداد الدليل (Author) | **Faisal Alaa Kamal**, GIS & RS Technical Advisor |
 | التواصل (Contact) | Faisal.kamal@giz.de |
-| الأداة (Tool) | CropMonitor، إضافة QGIS، الإصدار 0.8.17 |
+| الأداة (Tool) | CropMonitor، إضافة QGIS، الإصدار 0.8.19 |
 | الإصدار والتاريخ (Version and date) | 6.0 – 23 ديسمبر 2026 |
 | الحالة (Status) | مسودة للمراجعة |
