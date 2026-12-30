@@ -4,7 +4,7 @@
    not change it. Declarations only; app.js starts nothing here, the button on the statistics page does. */
 
 const REPORT_GREEN = '#008F75', REPORT_OUT = '#EB6834';
-const theSeason = s => 'ال' + SEASON[s];          // الشتوي، الصيفي
+const theSeason = s => oddPeriod(s) ? SEASON[s] : 'ال' + SEASON[s];          // الشتوي، الصيفي
 
 const sectionNo = p => (/^\s*(\d+)/.exec(tidy(p.sec)) || [])[1] || '';
 /* The source mixes number and name in the section number and spells the names in several ways: group by the number. */
@@ -22,11 +22,16 @@ function sectionNames(entries) {
 
 const placeFields = (year, season) => fields.filter(f => {
   const run = runInfo(f.p.run);
-  return run.year === +year && run.season === season && inPlace(f.p.n) && inSection(f.p);
+  return run.year === +year && run.season === season && inPlace(f.p.n) && inSection(f.p) && inZones(f.p);
 });
-const placeContracts = (year, season) => oncePerContract(contracts.filter(c => c.p.y === +year && c.p.s === season && inPlace(c.p.n) && inSection(c.p)));
+const placeContracts = (year, season) => oncePerContract(contracts.filter(c => c.p.y === +year && c.p.s === season && inPlace(c.p.n) && inSection(c.p) && inZones(c.p)));
 
 function reportScope() {
+  const zones = [['#f-zp', 'مشروع الري'], ['#f-zs', 'المقاطعة']].filter(([id]) => $(id).value).map(([id, t]) => `${t} ${$(id).value}`);
+  const place = placeScope();
+  return zones.length ? {title: `${zones.join(' · ')} · ${place.title}`, sub: place.sub} : place;
+}
+function placeScope() {
   const q = $('#f-qadaa').value, n = $('#f-nahia').value, sec = $('#f-sec').value;
   const of = test => meta.places.find(test) || {};
   if (n) {
@@ -79,6 +84,7 @@ function comparison(year, season, total, C, ids) {
       + (areas(then) === areas(seasonRuns()) ? '' : ' (المناطق المحللة مختلفة، فالمقارنة تقريبية)')]);
   } else rows.push([`السنة السابقة (${theSeason(season)} <bdi>${year - 1}</bdi>)`, 'لا يوجد تحليل لها بعد']);
   let unseen = 0;
+  if (oddPeriod(season)) return {html: reportTable(['المقارنة', 'النتيجة'], rows, ''), unseen};   // not one of the two seasons
   if (twoSeasons(year)) {
     rows.push([`الموسم ${theSeason(other)} <bdi>${year}</bdi> (دونم مزروع)`, `<bdi>${fmt(areaOf(placeFields(year, other)))}</bdi>`]);
     if (C.length) {
@@ -133,16 +139,16 @@ async function reportHtml() {
   const runs = seasonRuns().filter(r => L.some(f => f.p.run === r.run));
   const dates = (runs.length ? runs : seasonRuns()).flatMap(r => [r.image_start, r.image_end]).sort();
   const checked = L.filter(f => decided(f.p)).length;
-  const made = new Date().toLocaleDateString('en-CA'), number = `R-${year}${season === 'summer' ? 'S' : 'W'}-${made.replaceAll('-', '')}`;
+  const made = new Date().toLocaleDateString('en-CA'), number = `R-${year}${oddPeriod(season) ? season.toUpperCase() : season === 'summer' ? 'S' : 'W'}-${made.replaceAll('-', '')}`;
   const page = (n, body) => `<div class="rpage"><header class="rhead">
       <div class="rlogos"><img src="img/logo-agri.png" alt="مديرية زراعة الأنبار"><img src="img/logo-anbar.png" alt="محافظة الأنبار"></div>
-      <div class="rtitle"><b>تقرير الموسم الزراعي</b><span><bdi>${esc(scope.title)}</bdi>${scope.sub ? ` · <bdi>${esc(scope.sub)}</bdi>` : ''} · الموسم ${theSeason(season)} <bdi>${year}</bdi></span></div>
+      <div class="rtitle"><b>تقرير الموسم الزراعي</b><span><bdi>${esc(scope.title)}</bdi>${scope.sub ? ` · <bdi>${esc(scope.sub)}</bdi>` : ''} · ${periodName(season)} <bdi>${year}</bdi></span></div>
       <img class="rgiz" src="img/logo-gizdz.png" alt="GIZ"></header>${body}
     <footer class="rfoot"><span>${PLATFORM} · رقم التقرير <bdi>${number}</bdi> · طبعه <bdi>${esc(me.username)}</bdi> بتاريخ <bdi>${made}</bdi></span><span>صفحة ${n} من 2</span></footer></div>`;
   const kpi = (v, label) => `<div><b><bdi>${v}</bdi></b><span>${label}</span></div>`;
 
   const lead = !L.length ? 'ما أكو نتائج لهذا المكان بهذا الموسم.'
-    : `بلغ المزروع بالموسم ${theSeason(season)} <bdi>${year}</bdi> حوالي <b><bdi>${fmt(total)}</bdi></b> دونم`
+    : `بلغ المزروع بـ${periodName(season)} <bdi>${year}</bdi> حوالي <b><bdi>${fmt(total)}</bdi></b> دونم`
     + (has ? `، <b><bdi>${share(inside, total)}</bdi></b> منها داخل العقود. ومن <bdi>${fmt(C.length)}</bdi> عقداً، <b><bdi>${fmt(planted)}</bdi></b> مزروع، و<bdi>${fmt(partial)}</bdi> مزروع جزئياً، و<b><bdi>${fmt(idle)}</bdi></b> لم يُزرع.` : '.');
 
   const short = runs.some(r => r.partial);              // some of this place was read in the contracts' blocks only

@@ -11,17 +11,19 @@ import glob
 import hashlib
 import json
 import os
-import random
 
 import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pyogrio
+import rasterio
 import shapely
 
+from . import fields as colmap
 from .ndvi import make_copy, make_truecolor
 from .runs import pick_runs
-from .seasons import SEEN_MIN, contract_seen, label_pieces, to_review
+from . import early, season_path, zones
+from .seasons import SEEN_MIN, contract_medians, contract_seen, label_pieces, to_review
 
 CRS = 32638
 CULTIVATED = (1, 2, 3)
@@ -35,8 +37,6 @@ FLAG_REASONS = {
     "wadi_candidate": "wadi",
 }
 # invented names, only to show how the screens look until the real holder names arrive
-FIRST = ["أحمد", "علي", "حسن", "خالد", "عمر", "سعد", "ماجد", "ياسر", "مصطفى", "كريم", "فاضل", "جاسم", "حميد", "صباح", "نزار"]
-SECOND = ["محمود", "إبراهيم", "عبدالله", "صالح", "حسين", "مهدي", "عباس", "رشيد", "سلمان", "طه", "يوسف", "نوري"]
 
 
 # ---------- reading ----------
@@ -75,33 +75,15 @@ def polygons_only(geoms):
 
 # contracts.path = FROM_RUNS: use the farm layers the analyses were run with (each run keeps a copy, farms_in.gpkg)
 FROM_RUNS = "runs"
-# how a column of a farm layer may be called (the cleaned contracts file, and the directorate's own Arabic columns)
-ALIASES = {"parcel_no": ("parcel_no", "رقم_القطعه", "رقم_القطعة"),
-           "sector_no": ("sector_no", "رقم_المقاطعة", "رقم_المقاطعه"),
-           "sector_name": ("sector_name", "شهرتها"),
-           "declared_dunum": ("area_declared_dunum", "المساحه_بالدونم", "المساحة_بالدونم")}
-# the directorate's own columns for the person and the numbers; the exact heading may differ a little (see _column)
-REGISTER = {"holder": ("اسم_المتعاقد", "اسم_المزارع", "اسم_الفلاح", "اسم_صاحب_العقد", "صاحب_العقد", "الاسم",
-                       "holder_name", "farmer_name", "contractor_name", "holder"),
-            "contract_no": ("رقم_العقد", "contract_no", "contract_number"),
-            "farmer_no": ("رقم_المزارع", "رقم_الفلاح", "رقم_المتعاقد", "farmer_no", "farmer_number"),
-            "file_no": ("رقم_الاضبارة", "الاضبارة", "رقم_الملف", "file_no", "file_number"),
-            "ifraz": ("الافراز", "رقم_الافراز", "ifraz", "ifraz_no")}
+# the column names now live in fields.py, which the plugin reads too
+PLACE = ("sector_no", "sector_name", "parcel_no", "declared_dunum")
+REGISTER = ("holder", "contract_no", "farmer_no", "file_no", "ifraz")
+EXTRA = ("division", "contract_type", "mother_name", "official_id")
 
 
-def _heading(name):
-    """A column heading without the differences Arabic typing brings: hamza forms, ta marbuta, spaces."""
-    return str(name).strip().lower().translate(str.maketrans("أإآةى", "اااهي", "ـ")).replace(" ", "_")
-
-
-# more of what a contracts file may carry about a contract, shown on its printed map when it is there
-EXTRA = {"division": ("division_raw", "الشعبة", "الشعبة_الزراعية", "division"),
-         "contract_type": ("contract_type_code", "نوع_العقد", "contract_type")}
-
-
-def _column(frame, names):
-    have = {_heading(c): c for c in frame.columns}
-    return next((have[_heading(n)] for n in names if _heading(n) in have), None)
+def _looks_numbered(values):
+    """True when a column reads like numbers: the plugin's «name» column may stand in for the parcel number only then."""
+    return colmap.profile(values)["numbers"] >= .5
 
 
 def run_farm_layers(results_dir):
@@ -135,7 +117,7 @@ def _geom_keys(geoms):
     return [hashlib.sha1(f"{g.centroid.x:.0f}|{g.centroid.y:.0f}|{g.area:.0f}".encode()).hexdigest()[:16] for g in geoms]
 
 
-def read_farm_layer(path, layer, name_field=""):
+def read_farm_layer(path, layer, name_field="", mapping=None):
     """Any layer of farm polygons in the columns the dashboard uses. A name is taken only from a column that says whose name it is."""
     F = gpd.read_file(path, layer=layer)
     if "class_code" in F.columns or F.crs is None:          # the engine's own output chosen as farm layer by mistake
@@ -144,42 +126,67 @@ def read_farm_layer(path, layer, name_field=""):
     F = F.set_geometry(polygons_only(F.geometry), crs=CRS)
     F = F[~F.geometry.is_empty].reset_index(drop=True)
     out = gpd.GeoDataFrame(geometry=F.geometry.values, crs=CRS)
-    for key, names in ALIASES.items():
-        col = next((n for n in names if n in F.columns), None)
-        if key == "parcel_no" and col is None and name_field in F.columns and name_field != "fid":
+    for key in (*PLACE, *EXTRA, *REGISTER):
+        col = colmap.pick(F.columns, key, mapping)
+        if (key == "parcel_no" and col is None and (mapping or {}).get(key) != colmap.NONE
+                and name_field in F.columns and name_field != "fid" and _looks_numbered(F[name_field])):
             col = name_field
         out[key] = [_text(v) for v in F[col]] if col else None
     out["declared_dunum"] = pd.to_numeric(out.declared_dunum, errors="coerce")
-    for key, names in EXTRA.items():
-        col = _column(F, names)
-        out[key] = [_text(v) for v in F[col]] if col else None
-    for key, names in REGISTER.items():
-        col = _column(F, names)
-        out[key] = [_text(v) for v in F[col]] if col else None
+    for key, _, col in colmap.extras(mapping):
+        out[key] = [_text(v) for v in F[col]] if col in F.columns else None
     ids = pd.Series(F["unit_uuid"].astype(str) if "unit_uuid" in F.columns else ["g-" + k for k in _geom_keys(out.geometry)])
     again = ids.groupby(ids).cumcount()
     out["contract_uid"] = np.where(again > 0, ids + "-" + again.astype(str), ids)
     return out
 
 
-def _farm_layer_of(path):
-    """The polygon layer of a GeoPackage that carries parcel numbers: a contracts layer in another form."""
+def _farm_layer_of(path, mapping=None):
+    """The polygon layer of a GeoPackage that carries parcel or contract numbers: a contracts layer in another form."""
+    chosen = {v for v in (mapping or {}).values() if v != colmap.NONE}
     for name, kind in pyogrio.list_layers(path):
-        if "Polygon" in str(kind) and set(pyogrio.read_info(path, layer=name)["fields"]) & set(ALIASES["parcel_no"]):
+        if "Polygon" not in str(kind):
+            continue
+        columns = list(pyogrio.read_info(path, layer=name)["fields"])
+        if set(columns) & chosen or any(colmap.find(columns, k) for k in ("parcel_no", "contract_no", "holder")):
             return name
     return None
+
+
+def contract_source(cfg):
+    """(the attributes of the layer the contracts come from, its file or run name), for the column mapping; (None, "")."""
+    spec = cfg["contracts"]
+    path = spec.get("path") or ""
+    if path == FROM_RUNS:
+        farms = run_farm_layers(cfg["results_dir"])
+        if not farms:
+            return None, ""
+        return (pyogrio.read_dataframe(farms[0][0], layer="farms_in", read_geometry=False),
+                os.path.basename(os.path.dirname(farms[0][0])))
+    if not path or not os.path.isfile(path):
+        return None, ""
+    listed = pyogrio.list_layers(path)
+    names = [name for name, _ in listed]
+    layer = next((n for n in (spec.get("layer"), spec.get("chosen")) if n in names), None) \
+        or _farm_layer_of(path, spec.get("map")) or next((n for n, kind in listed if "Polygon" in str(kind)), None)
+    if not layer:
+        return None, ""
+    return pyogrio.read_dataframe(path, layer=layer, read_geometry=False), os.path.basename(path)
 
 
 def load_contracts(cfg):
     spec = cfg["contracts"]
     columns = ["contract_uid", "sector_no", "sector_name", "parcel_no", "declared_dunum", *REGISTER, *EXTRA]
+    mapping = spec.get("map") or {}                       # the person's own choice of columns
+    own = colmap.extras(mapping)                          # the fields the person added
+    columns += [key for key, _, _ in own]
     empty = gpd.GeoDataFrame({c: pd.Series(dtype=object) for c in columns}, geometry=[], crs=CRS)
     if not spec["path"]:                                  # no contracts: an empty layer with the same columns
         return empty
     if spec["path"] == FROM_RUNS:
         parts, seen_ids, seen_places = [], set(), set()
         for path, name_field in run_farm_layers(cfg["results_dir"]):
-            part = read_farm_layer(path, "farms_in", name_field)
+            part = read_farm_layer(path, "farms_in", name_field, mapping)
             if part is None or not len(part):
                 continue
             keys = _geom_keys(part.geometry)                # the same contract given to two runs is counted once
@@ -193,8 +200,9 @@ def load_contracts(cfg):
         return out[columns + ["geometry"]].sort_values("contract_uid").reset_index(drop=True)
     names = spec["fields"]
     if spec["layer"] not in [name for name, _ in pyogrio.list_layers(spec["path"])]:
-        other = _farm_layer_of(spec["path"])
-        out = read_farm_layer(spec["path"], other) if other else None
+        layers = [name for name, _ in pyogrio.list_layers(spec["path"])]
+        other = spec.get("chosen") if spec.get("chosen") in layers else _farm_layer_of(spec["path"], mapping)
+        out = read_farm_layer(spec["path"], other, mapping=mapping) if other else None
         if out is None:
             raise ValueError(f"'{os.path.basename(spec['path'])}' has no layer of farms with parcel numbers")
         return out[columns + ["geometry"]].sort_values("contract_uid").reset_index(drop=True)
@@ -202,40 +210,29 @@ def load_contracts(cfg):
     if not names.get("id") or names["id"] not in C.columns:
         raise ValueError(f"The contracts layer has no id column '{names.get('id')}'")
     out = gpd.GeoDataFrame({"contract_uid": C[names["id"]].astype(str)}, geometry=polygons_only(C.geometry), crs=CRS)
-    for key in ("sector_no", "sector_name", "parcel_no", "declared_dunum"):
+    for key in (*PLACE, *REGISTER, *EXTRA):       # the person's mapping, then the settings, then the headings
         col = names.get(key)
-        if col and col not in C.columns:
+        if key not in mapping and col and col not in C.columns:
             raise ValueError(f"The contracts layer has no column '{col}' ({key}); fix dashboard.json")
-        out[key] = C[col] if col else None
-    for key, known in REGISTER.items():                   # «holder» named in the settings wins; else by heading
-        col = names.get(key)
-        if col and col not in C.columns:
-            raise ValueError(f"The contracts layer has no column '{col}' ({key}); fix dashboard.json")
-        col = col or _column(C, known)
-        out[key] = [_text(v) for v in C[col]] if col else None
-    for key, known in EXTRA.items():
-        col = _column(C, known)
-        out[key] = [_text(v) for v in C[col]] if col else None
+        if key in mapping or not col:
+            col = colmap.pick(C.columns, key, mapping)
+        if key in PLACE:                                   # kept as the file has them
+            out[key] = C[col] if col else None
+        else:
+            out[key] = [_text(v) for v in C[col]] if col else None
+    for key, _, col in own:
+        out[key] = [_text(v) for v in C[col]] if col in C.columns else None
     out = out[~out.geometry.is_empty]
     return out.sort_values("contract_uid").reset_index(drop=True)
 
 
-def sample_name(uid):
-    rng = random.Random(hashlib.sha1(uid.encode()).digest())
-    return f"{rng.choice(FIRST)} {rng.choice(SECOND)} (تجريبي)"
-
-
-def with_holder_names(C):
-    """A file that carries names or contract numbers is a real register: what it lacks stays empty. Only a file with
-    neither gets invented names, flagged, so the screens can be tried."""
+def with_register(C):
+    """Names and numbers exactly as the file has them. What it lacks stays empty: nothing is ever invented."""
     C = C.copy()
-    text = {key: [_text(v) or "" for v in C[key]] if key in C else [""] * len(C) for key in REGISTER}
-    register = any(text["holder"]) or any(text["contract_no"])
-    C["is_sample"] = 0 if register else 1
-    C["holder_name"] = text["holder"] if register else [sample_name(u) for u in C.contract_uid]
-    for key in ("contract_no", "farmer_no", "file_no", "ifraz"):
-        C[key] = text[key]
-    return C.drop(columns="holder", errors="ignore")
+    for key in REGISTER:
+        C[key] = [_text(v) or "" for v in C[key]] if key in C else [""] * len(C)
+    C["is_sample"] = 0                              # kept for files and pages that read it
+    return C.rename(columns={"holder": "holder_name"})
 
 
 # ---------- cutting ----------
@@ -440,10 +437,11 @@ def prepare(cfg, say=print):
     runs = sorted(keep, key=lambda r: (r["year"], r["season"], r["area"]))
 
     known = bool(cfg["contracts"]["path"])
-    C = with_holder_names(load_contracts(cfg))
+    C = with_register(load_contracts(cfg))
     nahiyas = load_admin(cfg, "nahiya_adm3")[["adm3_name", "adm3_name1", "adm2_name", "adm2_name1", "geometry"]]
     river = gpd.read_file(cfg["river"]).to_crs(CRS)
 
+    Z = zones.load(cfg.get("zones"), say)                 # irrigation projects and sectors, when a person linked them
     fields, states, checks = [], [], []
     for r in runs:
         say(f"{r['run']}: cutting at contracts ...")
@@ -457,11 +455,44 @@ def prepare(cfg, say=print):
         if known:
             state = contract_state(r, G, C_run, aoi)
             of = C_run.set_index("contract_uid", drop=False)
-            state["seen_pct"] = contract_seen(r, of[~of.index.duplicated()].loc[state.contract_uid], aoi)
+            mine = of[~of.index.duplicated()].loc[state.contract_uid]
+            state["seen_pct"] = contract_seen(r, mine, aoi)
+            for column, name in (("ndvi_med", "ndvi_peak_10m.tif"), ("savi_med", "savi_peak_10m.tif")):
+                state[column] = contract_medians(os.path.join(r["folder"], name), mine, aoi)
             never = (state.seen_pct < SEEN_MIN * 100) & (state.status == "not_planted")
             state.loc[never, "status"] = "outside_run"       # ground the run never saw is not "not planted"
             states.append(state)
         say(f"  {len(G)} polygons -> {len(P)} pieces, {len(C_run)} contracts in the area")
+
+    # early emergence: a December to early March analysis against the November before it, as one more period
+    rule = dict(early.RULE, **(cfg.get("early") or {}))
+    found, lonely = early.pairs(runs, shapes)
+    for r in lonely:
+        say(f"{r['run']}: no early emergence, there is no November analysis of this place before it")
+    notes = []
+    for stage, base in found:
+        d = dict(stage, run=stage["run"] + "__early", season="e" + stage["season"][1:], early_of=stage["run"])
+        say(f"{stage['run']}: new green since November ({base['run']}) ...")
+        flag, seen, green, grid = early.layers(stage, base, rule)
+        aoi = shapes[stage["run"]]
+        G = early.patches(flag, grid, CRS)
+        area = aoi if aoi is not None else shapely.box(*gpd.GeoSeries([shapely.box(*rasterio.transform.array_bounds(
+            grid["height"], grid["width"], grid["transform"]))], crs=grid["crs"].to_wkt()).to_crs(CRS).total_bounds)
+        C_run = C.iloc[sorted(C.sindex.query(area, predicate="intersects"))].reset_index(drop=True)
+        if len(G):
+            E = build_fields(d, G, C_run, float(cfg["min_field_ha"]), known)
+            E["reasons"], E["certainty"] = "", "auto"           # nothing to correct by hand: it is not a crop map
+            fields.append(E)
+        if known:
+            state = early.contract_state(d, C_run, aoi, flag, seen, green, grid, rule)
+            of = C_run.set_index("contract_uid", drop=False)
+            mine = of[~of.index.duplicated()].loc[state.contract_uid]
+            for column, name in (("ndvi_med", "ndvi_peak_10m.tif"), ("savi_med", "savi_peak_10m.tif")):
+                state[column] = contract_medians(os.path.join(stage["folder"], name), mine, aoi)
+            states.append(state)
+        shapes[d["run"]] = aoi
+        runs.append(d)
+        notes.append({"run": d["run"], "baseline": base["run"], "baseline_start": base["image_start"], "baseline_end": base["image_end"]})
 
     P = gpd.GeoDataFrame(pd.concat(fields, ignore_index=True), crs=CRS)
     P = place_names(P, nahiyas, {r["run"]: r["area"] for r in runs if r["layer"] == "nahiya_adm3"})
@@ -469,21 +500,30 @@ def prepare(cfg, say=print):
     P = to_review(label_pieces(P, runs, say))
     of_contract = C.set_index("contract_uid")[["sector_no", "sector_name", "parcel_no"]]
     P = P.join(of_contract, on="contract_uid")
+    P = zones.assign(P, Z)
     if not P.uid.is_unique:
         P["uid"] = P.uid + np.where(P.uid.duplicated(), "-" + P.groupby("uid").cumcount().astype(str), "")
 
     os.makedirs(cfg["data_dir"], exist_ok=True)
     _write(P, cfg["data_dir"], "fields.gpkg", "fields")
-    contracts_file, sample, n_contracts = "", False, 0
+    contracts_file, n_contracts = "", 0
     if known:
-        S = pd.concat(states, ignore_index=True)
+        S = season_path.add(pd.concat(states, ignore_index=True))
         CS = gpd.GeoDataFrame(S.merge(C, on="contract_uid", how="left"), geometry="geometry", crs=CRS)
-        sample, n_contracts = bool(CS.is_sample.any()), int(len(CS))
-        contracts_file = "contracts_sample.gpkg" if sample else "contracts.gpkg"
+        CS = zones.assign(CS, Z)
+        n_contracts, contracts_file = int(len(CS)), "contracts.gpkg"
+        old = os.path.join(cfg["data_dir"], "contracts_sample.gpkg")      # written by earlier versions, with made-up names
+        if os.path.exists(old):
+            os.remove(old)
         _write(place_names(CS, nahiyas, {}), cfg["data_dir"], contracts_file, "contracts")
 
     images, colour = {}, {}
     for r in runs:
+        if r.get("early_of"):                                   # the pictures of the analysis it was made from
+            for store in (images, colour):
+                if r["early_of"] in store:
+                    store[r["run"]] = store[r["early_of"]]
+            continue
         if not r["ndvi"]:
             continue
         os.makedirs(os.path.join(cfg["data_dir"], "ndvi"), exist_ok=True)
@@ -499,13 +539,26 @@ def prepare(cfg, say=print):
             if make_truecolor(blocks, os.path.join(cfg["data_dir"], name), os.path.join(cfg["data_dir"], picture)):
                 colour[r["run"]] = picture.replace(os.sep, "/")
 
+    drawn = os.path.join(cfg["data_dir"], "zones.gpkg")
+    if os.path.exists(drawn):
+        os.remove(drawn)
+    if Z:
+        _write(zones.outlines(Z), cfg["data_dir"], "zones.gpkg", "zones")
+
     manifest = {
         "made": dt.datetime.now().isoformat(timespec="seconds"),
-        "format": 7,          # 2: true colour, 3: names and numbers, 4: division and type, 5: file number and ifraz, 6: seasons, 7: NDVI values and review of permanent candidates
+        "format": 10,         # 10: zone layers, the person's own fields, official id; 9: early emergence; 8: no made-up names, mother's name; 2: true colour, 3: names and numbers, 4: division and type, 5: file number and ifraz, 6: seasons, 7: NDVI values and review of permanent candidates
         "fields_file": "fields.gpkg",
         "contracts_file": contracts_file,
         "contracts_source": cfg["contracts"]["path"],      # the plugin prepares again when this changes
-        "sample_names": sample,
+        "contracts_map": cfg["contracts"].get("map") or {},
+        "contracts_chosen": cfg["contracts"].get("chosen") or "",
+        "contract_extra": [{"key": key, "label": label} for key, label, _ in colmap.extras(cfg["contracts"].get("map"))],
+        "zones": cfg.get("zones") or {},                   # the plugin prepares again when these change
+        "zones_loaded": sorted(Z),
+        "sample_names": False,
+        "early": notes,
+        "early_rule": rule,
         "min_field_ha": float(cfg["min_field_ha"]),
         "runs": [dict({k: r[k] for k in ("run", "area", "year", "season", "image_start", "image_end", "finished", "farm_blocks_only")},
                       ndvi=images.get(r["run"]), truecolor=colour.get(r["run"])) for r in runs],

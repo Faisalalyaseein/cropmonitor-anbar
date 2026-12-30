@@ -207,7 +207,8 @@ def rows(contracts, pieces, runs, nahiyas, crop_classes):
             pct = round(100.0 * got / g.area, 1)
             out.append(dict(base, year=year, season=season, run_area=area, cultivated_ha=round(got / 10000.0, 2),
                             cultivated_pct=pct, area_in_run_ha=round(g.area / 10000.0, 2),
-                            status="planted" if pct >= 50 else "partial" if pct >= 10 else "not_planted"))
+                            status=("emerged" if pct >= 10 else "not_yet") if str(season).startswith("e") else
+                                   "planted" if pct >= 50 else "partial" if pct >= 10 else "not_planted"))
         if not looked:                                   # no run looked there: it is listed, with nothing claimed
             year, season = periods[-1]
             out.append(dict(base, year=year, season=season, run_area="", cultivated_ha=0.0, cultivated_pct=0.0,

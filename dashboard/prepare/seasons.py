@@ -111,7 +111,9 @@ def label_pieces(P, runs, say=print):
     ndvi = {k: np.full(len(P), np.nan) for k in ("ndvi_winter", "ndvi_summer", "ndvi_jan")}
     by_name = {r["run"]: r for r in runs}
     for name, r in by_name.items():
-        others = [o for o in runs if o["year"] == r["year"] and o["season"] != r["season"] and o["ndvi"]]
+        if r["season"] not in ("winter", "summer"):          # an analysis of other dates is not one of the two seasons
+            continue
+        others = [o for o in runs if o["year"] == r["year"] and o["season"] in ({"winter", "summer"} - {r["season"]}) and o["ndvi"]]
         at = np.flatnonzero((P.run.values == name) & (P.cultivated.values == 1))
         if not others or not r["ndvi"] or not len(at):
             continue
@@ -153,6 +155,29 @@ def to_review(P):
         P.at[label, "reasons"] = ",".join(why + ["allyear"])
         P.at[label, "certainty"] = "review"
     return P
+
+
+def contract_medians(path, contracts, aoi):
+    """Per contract, the median of an index picture (NDVI, SAVI) over its part inside the run area. None where the
+    run has no such picture or saw none of the contract. It lets one contract be compared between analyses."""
+    if not os.path.isfile(path):
+        return [None] * len(contracts)
+    out = []
+    with rasterio.open(path) as src:
+        shapes = contracts.geometry if aoi is None else contracts.geometry.intersection(aoi)
+        for g in shapes.to_crs(src.crs.to_wkt()).values:
+            if g is None or g.is_empty:
+                out.append(None)
+                continue
+            w = from_bounds(*g.bounds, transform=src.transform)
+            win = Window(int(np.floor(w.col_off)), int(np.floor(w.row_off)),
+                         max(1, int(np.ceil(w.col_off + w.width)) - int(np.floor(w.col_off))),
+                         max(1, int(np.ceil(w.row_off + w.height)) - int(np.floor(w.row_off))))
+            data = src.read(1, window=win, boundless=True, fill_value=src.nodata)
+            inside = features.geometry_mask([g], out_shape=data.shape, transform=window_transform(win, src.transform), invert=True)
+            values = data[inside & _valid(data, src.nodata)]
+            out.append(round(float(np.median(values)), 2) if values.size else None)
+    return out
 
 
 def contract_seen(run, contracts, aoi):

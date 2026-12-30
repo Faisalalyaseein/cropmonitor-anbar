@@ -4,8 +4,9 @@ import json
 import os
 import sys
 import tempfile
+from html import escape
 
-from qgis.core import Qgis, QgsMapLayerProxyModel, QgsProject, QgsSettings, QgsVectorLayer
+from qgis.core import Qgis, QgsMapLayerProxyModel, QgsProject, QgsProviderRegistry, QgsSettings, QgsVectorLayer
 from qgis.gui import QgsFieldComboBox, QgsMapLayerComboBox
 from qgis.PyQt.QtCore import QDate, QSize, Qt, QTimer, QUrl, pyqtSignal
 from qgis.PyQt.QtGui import QDesktopServices, QGuiApplication
@@ -14,7 +15,8 @@ from qgis.PyQt.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateE
                                  QTextBrowser, QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 
 from . import env_manager, paths, preflight, results
-from .dashboard_link import DashboardLink, contract_layers, contracts_spec, find_contracts_layer
+from .dashboard_link import (FROM_RUNS, DashboardLink, code_root, contract_layers, contracts_spec, find_contracts_layer,
+                             link_summary, mapping_file, saved_layer, saved_link, saved_zones)
 from .i18n import LANGS, TEXT, lang, set_lang, t
 from .runner import EXTRA_GROUPS, Job, build_config, farms_touch_area
 
@@ -199,6 +201,7 @@ class Panel(QDockWidget):
         cl.addWidget(sc, 1); cl.addWidget(self.bottom); cl.addWidget(foot)
         self.tabs.currentChanged.connect(lambda i: self.bottom.setVisible(i == 0))
         self.setWidget(box)
+        self._start_contracts()
         self.setLayoutDirection(Qt.LayoutDirection.LeftToRight)          # the layout never flips: switching language changes the text only
 
     def _fit_tabs(self, *_):
@@ -210,6 +213,35 @@ class Panel(QDockWidget):
 
     def _run_tab(self):
         w = QWidget(); lay = QVBoxLayout(w)
+        self.g_farms = QGroupBox(); box = QVBoxLayout(self.g_farms)
+        self.chk_contracts = QCheckBox(); box.addWidget(self.chk_contracts)
+        self.w_contracts = QWidget(); fm = QVBoxLayout(self.w_contracts); fm.setContentsMargins(0, 0, 0, 0); box.addWidget(self.w_contracts)
+        self.lbl_farms_hint = QLabel(); self.lbl_farms_hint.setStyleSheet("color:gray;"); self.lbl_farms_hint.setWordWrap(True); fm.addWidget(self.lbl_farms_hint)
+        self.lbl_farm_layer = QLabel(); fm.addWidget(self.lbl_farm_layer)
+        fr = QHBoxLayout(); self.cmb_farms = QgsMapLayerComboBox(); self.cmb_farms.setFilters(POLYGON_FILTER); self.cmb_farms.setAllowEmptyLayer(True)
+        self.cmb_farms.setCurrentIndex(0)
+        self.btn_farm_file = QPushButton(); self.btn_farm_file.clicked.connect(self.add_farm_file)
+        fr.addWidget(self.cmb_farms, 1); fr.addWidget(self.btn_farm_file); fm.addLayout(fr)
+        self.lbl_farm_field = QLabel(); self.cmb_farm_field = QgsFieldComboBox(); self.cmb_farm_field.setAllowEmptyFieldName(True)
+        self.cmb_farms.layerChanged.connect(self.cmb_farm_field.setLayer)
+        fm.addWidget(self.lbl_farm_field); fm.addWidget(self.cmb_farm_field)
+        lr = QHBoxLayout(); self.btn_link = QPushButton(); self.btn_unlink = QPushButton()
+        self.btn_link.clicked.connect(self.save_contracts); self.btn_unlink.clicked.connect(self.forget_contracts)
+        lr.addWidget(self.btn_link, 1); lr.addWidget(self.btn_unlink); fm.addLayout(lr)
+        self.lbl_link = QLabel(); self.lbl_link.setWordWrap(True); fm.addWidget(self.lbl_link)
+        self.lbl_map = QLabel(); self.lbl_map.setWordWrap(True); self.lbl_map.setTextFormat(Qt.TextFormat.RichText); fm.addWidget(self.lbl_map)
+        self.cmb_farms.layerChanged.connect(lambda *_: self.show_link())
+        self.cmb_farms.activated.connect(lambda _i: QTimer.singleShot(0, self._link_if_new))   # picked by hand
+        lay.addWidget(self.g_farms)
+        self.g_zones = QGroupBox(); zb = QVBoxLayout(self.g_zones); self.zone_rows = {}
+        for kind in ("project", "sector"):
+            row = QHBoxLayout(); label = QLabel(); label.setWordWrap(True)
+            choose, drop = QPushButton(), QPushButton()
+            choose.clicked.connect(lambda _c, k=kind: self.dashboard.link_zone(k))
+            drop.clicked.connect(lambda _c, k=kind: self.dashboard.forget_zone(k))
+            row.addWidget(label, 1); row.addWidget(choose); row.addWidget(drop); zb.addLayout(row)
+            self.zone_rows[kind] = (label, choose, drop)
+        lay.addWidget(self.g_zones)
         self.g_area = QGroupBox(); a = QVBoxLayout(self.g_area)
         r = QHBoxLayout(); self.rb = {k: QRadioButton() for k in ("nahia", "qadaa", "layer")}
         for k, b in self.rb.items():
@@ -249,17 +281,6 @@ class Panel(QDockWidget):
         self._fill_years()
         self.cmb_season.currentIndexChanged.connect(self._season_changed); self.cmb_year.currentIndexChanged.connect(self._apply_dates)
         self.de_start.dateChanged.connect(self._dates_edited); self.de_end.dateChanged.connect(self._dates_edited)
-        self.g_farms = Fold(); fm = self.g_farms.body_lay
-        self.lbl_farms_hint = QLabel(); self.lbl_farms_hint.setStyleSheet("color:gray;"); self.lbl_farms_hint.setWordWrap(True); fm.addWidget(self.lbl_farms_hint)
-        self.lbl_farm_layer = QLabel(); fm.addWidget(self.lbl_farm_layer)
-        fr = QHBoxLayout(); self.cmb_farms = QgsMapLayerComboBox(); self.cmb_farms.setFilters(POLYGON_FILTER); self.cmb_farms.setAllowEmptyLayer(True)
-        self.cmb_farms.setCurrentIndex(0)
-        self.btn_farm_file = QPushButton(); self.btn_farm_file.clicked.connect(self.add_farm_file)
-        fr.addWidget(self.cmb_farms, 1); fr.addWidget(self.btn_farm_file); fm.addLayout(fr)
-        self.lbl_farm_field = QLabel(); self.cmb_farm_field = QgsFieldComboBox(); self.cmb_farm_field.setAllowEmptyFieldName(True)
-        self.cmb_farms.layerChanged.connect(self.cmb_farm_field.setLayer)
-        fm.addWidget(self.lbl_farm_field); fm.addWidget(self.cmb_farm_field)
-        lay.addWidget(self.g_farms)
         self.g_opts = Fold(); op = self.g_opts.body_lay
         self.chk_quick = WrapCheck(True); self.chk_tc = WrapCheck(True)
         self.lbl_x = QLabel(); self.lbl_x.setWordWrap(True)
@@ -331,7 +352,9 @@ class Panel(QDockWidget):
         self.btn_dash = QPushButton(); self.btn_dash.clicked.connect(self.dashboard.open)
         self.btn_dash_load = QPushButton(); self.btn_dash_load.clicked.connect(self.dashboard.load)
         self.btn_dash_contracts = QPushButton(); self.btn_dash_contracts.clicked.connect(self.dashboard.choose_contracts)
-        r3.addWidget(self.btn_dash); r3.addWidget(self.btn_dash_load); r3.addWidget(self.btn_dash_contracts); d.addLayout(r3)
+        r3.addWidget(self.btn_dash); r3.addWidget(self.btn_dash_load); d.addLayout(r3)
+        self.btn_dash_cols = QPushButton(); self.btn_dash_cols.clicked.connect(self.dashboard.map_columns)
+        r4 = QHBoxLayout(); r4.addWidget(self.btn_dash_contracts); r4.addWidget(self.btn_dash_cols); d.addLayout(r4)
         self.lbl_dash = QLabel(); self.lbl_dash.setWordWrap(True); self.lbl_dash.setStyleSheet("color:gray;")
         self.lbl_dash.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse); self.lbl_dash.hide(); d.addWidget(self.lbl_dash)
         lay.addWidget(self.g_dash)
@@ -379,6 +402,10 @@ class Panel(QDockWidget):
         self.cmb_season.blockSignals(True); self.cmb_season.setItemText(0, t("season_winter")); self.cmb_season.setItemText(1, t("season_summer")); self.cmb_season.blockSignals(False)
         self.chk_jan.setText(t("use_jan_summer") if self.cmb_season.currentData() == "summer" else t("use_jan"))
         self.g_farms.setTitle(t("grp_farms")); self.lbl_farms_hint.setText(t("farms_hint")); self.lbl_farm_layer.setText(t("farms_layer"))
+        self.g_zones.setTitle(t("grp_zones"))
+        for _, choose, drop in self.zone_rows.values():
+            choose.setText(t("zone_choose")); drop.setText(t("zone_drop"))
+        self.chk_contracts.setText(t("link_have")); self.btn_unlink.setText(t("link_forget")); self.show_link()
         self.lbl_farm_field.setText(t("farms_field")); self.btn_farm_file.setText(t("farms_add")); self.lbl_hint_area.setText(t("hint_area")); self.lbl_hint_fold.setText(t("hint_folders"))
         self.btn_cache_def.setText(t("btn_default")); self.btn_res_def.setText(t("btn_default")); self.btn_merge.setText(t("btn_merge")); self.btn_merge.setToolTip(self._tip("tip_merge"))
         for w, k in ((self.cmb_season, "tip_season"), (self.lbl_season_type, "tip_season"), (self.chk_quick, "tip_quick"), (self.chk_tc, "tip_tc"), (self.lbl_x, "tip_extra"),
@@ -391,6 +418,7 @@ class Panel(QDockWidget):
         self.lbl_pick.setText(t("res_pick")); self.btn_load.setText(t("res_load")); self.btn_open.setText(t("res_open")); self.btn_refresh.setText(t("res_refresh")); self.btn_report.setText(t("res_report")); self.btn_report.setToolTip(self._tip("tip_report")); self.btn_print.setText(t("res_print")); self.btn_print.setToolTip(self._tip("tip_print")); self.btn_farmmap.setText(t("res_farmmap")); self.btn_farmmap.setToolTip(self._tip("tip_farmmap")); self.btn_update_run.setText(t("btn_update_run")); self.btn_update_run.setToolTip(self._tip("tip_update_run")); self._show_stale()
         self.g_dash.setTitle(t("dash_title")); self.btn_dash.setText(t("dash_open")); self.btn_dash.setToolTip(self._tip("tip_dash_open")); self.btn_dash_load.setText(t("dash_load")); self.btn_dash_load.setToolTip(self._tip("tip_dash_load"))
         self.btn_dash_contracts.setText(t("dash_contracts")); self.btn_dash_contracts.setToolTip(self._tip("tip_dash_contracts"))
+        self.btn_dash_cols.setText(t("cols_btn")); self.btn_dash_cols.setToolTip(self._tip("tip_cols"))
         self.lbl_draft.setText(t("draft_banner")); self.txt_help.setHtml(f"<div dir='{'rtl' if ar else 'ltr'}'>{t('help_text')}</div>")
         self._env_text(); self._show_summary()
         if self._status_fn:                    # the status and the current-action lines are re-written in the new language
@@ -449,6 +477,7 @@ class Panel(QDockWidget):
     def showEvent(self, e):
         super().showEvent(e)
         self.refresh_today()
+        QTimer.singleShot(0, self._show_saved_layer)
         if not self._offered:
             QTimer.singleShot(1500, self.offer_install)       # after the panel is on screen, so the question does not hide behind it
 
@@ -532,6 +561,7 @@ class Panel(QDockWidget):
             QgsProject.instance().addMapLayer(layer)
         layer = same or layer
         self.cmb_farms.setLayer(layer)
+        self.chk_contracts.setChecked(True)
         if layer.fields().indexOf("unit_uuid") >= 0:
             self.cmb_farm_field.setField("unit_uuid")
         return layer
@@ -547,6 +577,103 @@ class Panel(QDockWidget):
         self.log.appendPlainText(self._farm_note)
         return layer
 
+    # ------------------------------------------------------------ the linked contracts
+    def _start_contracts(self):
+        """Ticked when a contracts file is already saved, or as the person left it last time."""
+        path = saved_link().get("path", "")
+        linked = bool(path) and os.path.isfile(path)
+        self.chk_contracts.setChecked(QgsSettings().value("cropmonitor/use_contracts", linked, type=bool))
+        self.w_contracts.setVisible(self.chk_contracts.isChecked())
+        self.chk_contracts.toggled.connect(self._contracts_toggled)
+        self.show_link()
+
+    def _contracts_toggled(self, on):
+        QgsSettings().setValue("cropmonitor/use_contracts", on)
+        self.w_contracts.setVisible(on)
+        if on:
+            self._show_saved_layer()
+
+    def _show_saved_layer(self):
+        """The saved contracts layer on the map and in the list, when nothing else is chosen."""
+        if self.chk_contracts.isChecked() and self.cmb_farms.currentLayer() is None:
+            layer = saved_layer()
+            if layer is not None:
+                self._use_farm_layer(layer)
+        self.show_link()
+
+    def show_link(self):
+        """One line that says what is saved for the dashboard."""
+        spec = saved_link()
+        path = spec.get("path", "")
+        now = self.cmb_farms.currentLayer()
+        self.btn_unlink.setVisible(bool(path) and path != FROM_RUNS)
+        if not path:
+            text = t("link_none")
+        elif path == FROM_RUNS:
+            text = t("link_runs")
+        elif not os.path.isfile(path):
+            text = t("link_missing", p=path)
+        else:
+            known = spec.get("map")
+            beside = os.path.isfile(mapping_file(path)) or bool(known)
+            how = t("link_unmapped") if not beside else t("link_mapped", n=len(known)) if known else t("link_auto")
+            text = t("link_saved", p=os.path.basename(path), how=how)
+            if now is not None and os.path.normcase(os.path.normpath(now.source().split("|")[0])) != os.path.normcase(os.path.normpath(path)):
+                text += "\n" + t("link_differs")
+        fine = bool(path) and path != FROM_RUNS and os.path.isfile(path) and "\n" not in text     # green: saved and in use
+        self.lbl_link.setStyleSheet("color:#15803D;" if fine else "color:#B45309;")
+        self.lbl_link.setText(text)
+        self.btn_link.setText(t("link_edit") if fine else t("link_save"))
+        self._show_map(spec if fine and now is not None else None, now)
+        self._show_zones()
+
+    def _show_map(self, spec, layer):
+        """Which column of the saved file means what, so a wrong choice is seen here, before any analysis."""
+        self.lbl_map.setVisible(spec is not None and bool(code_root()))
+        if not self.lbl_map.isVisibleTo(self.w_contracts):
+            return
+        rows = link_summary([f.name() for f in layer.fields()], spec)
+        have = "".join(f"<tr><td>{escape(n)}&nbsp;&nbsp;</td><td><b>{escape(c)}</b></td></tr>" for n, c in rows if c)
+        lack = "، ".join(n for n, c in rows if not c) if lang() == "ar" else ", ".join(n for n, c in rows if not c)
+        self.lbl_map.setText(f"<table>{have}</table>" + (f"<p style='color:#B45309'>{t('link_lacks')}: {escape(lack)}</p>" if lack else ""))
+
+    def _show_zones(self):
+        zones = saved_zones()
+        for kind, (label, _, drop) in self.zone_rows.items():
+            spec = zones.get(kind) or {}
+            found = bool(spec) and os.path.isfile(spec.get("path", ""))
+            text = t("zone_" + kind) + ": " + (t("zone_saved", p=os.path.basename(spec["path"]), c=spec.get("name", ""))
+                                               if found else t("link_missing", p=spec["path"]) if spec else t("zone_none"))
+            label.setText(text)
+            label.setStyleSheet("color:#15803D;" if found else "color:#B45309;" if spec else "color:gray;")
+            drop.setVisible(bool(spec))
+
+    def _link_if_new(self):
+        """Choosing a layer that is not the saved one opens the column mapping at once."""
+        layer = self.cmb_farms.currentLayer()
+        if layer is None or not self.chk_contracts.isChecked() or not code_root():
+            return
+        spec = saved_link()
+        parts = QgsProviderRegistry.instance().decodeUri("ogr", layer.source()) if layer.providerType() == "ogr" else {}
+        same = parts.get("path") and spec.get("path") and spec.get("path") != FROM_RUNS and \
+            os.path.normcase(os.path.normpath(parts["path"])) == os.path.normcase(os.path.normpath(spec["path"]))
+        if not same:
+            self.save_contracts()
+
+    def save_contracts(self):
+        layer = self.cmb_farms.currentLayer()
+        if layer is None:
+            QMessageBox.information(self, t("title"), t("link_pick_first"))
+        elif not code_root():
+            QMessageBox.warning(self, t("title"), t("dash_missing"))
+        else:
+            self.dashboard.save_link(layer)
+
+    def forget_contracts(self):
+        if self.dashboard.forget_link():
+            self.cmb_farms.setLayer(None)
+            self.chk_contracts.setChecked(False)
+
     def add_farm_file(self):
         fn, _ = QFileDialog.getOpenFileName(self, "", os.path.expanduser("~"), "Vector (*.gpkg *.shp *.geojson *.json *.kml);;All (*.*)")
         if not fn:
@@ -555,12 +682,14 @@ class Panel(QDockWidget):
         if contracts is not None:
             QgsSettings().setValue("cropmonitor/contracts_dir", os.path.dirname(fn))
             self._use_farm_layer(contracts)
+            QTimer.singleShot(0, self._link_if_new)
             return
         vl = QgsVectorLayer(fn, os.path.splitext(os.path.basename(fn))[0], "ogr")
         if not vl.isValid() or vl.geometryType() != 2:
             QMessageBox.warning(self, t("title"), t("farms_bad")); return
         QgsProject.instance().addMapLayer(vl)
         self.cmb_farms.setLayer(vl)
+        QTimer.singleShot(0, self._link_if_new)
 
     # ------------------------------------------------------------ environment
     def refresh_env(self):
@@ -707,7 +836,10 @@ class Panel(QDockWidget):
             if not names:
                 raise ValueError(t("need_area"))
             spec["names"] = names
-        fl = self.cmb_farms.currentLayer()
+        use = self.chk_contracts.isChecked()
+        if use:
+            self._show_saved_layer()
+        fl = self.cmb_farms.currentLayer() if use else None
         self._farm_note = ""
         wrong = fl is not None and not farms_touch_area(dict(spec, farm_layer=fl))
         if wrong or (fl is None and spec["smart"] == "farms"):          # a wrong or missing farm layer: take the contracts file ourselves
@@ -718,6 +850,8 @@ class Panel(QDockWidget):
                 raise ValueError(t("farms_outside", name=fl.name()))
         elif spec["smart"] == "farms":
             raise ValueError(t("farms_only_needs_layer"))
+        elif use:
+            raise ValueError(t("link_ticked_empty"))
         os.makedirs(spec["cache_dir"], exist_ok=True); os.makedirs(spec["results_dir"], exist_ok=True)
         self._last_spec = spec
         return spec

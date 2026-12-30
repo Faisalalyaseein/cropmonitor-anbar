@@ -9,15 +9,16 @@ import json
 import os
 import urllib.request
 
-from qgis.core import (Qgis, QgsCategorizedSymbolRenderer, QgsDataProvider, QgsFillSymbol, QgsProject,
+from qgis.core import (Qgis, QgsCategorizedSymbolRenderer, QgsDataProvider, QgsFillSymbol, QgsProject, QgsProviderRegistry,
                        QgsRendererCategory, QgsSettings, QgsSingleSymbolRenderer, QgsVectorLayer, QgsWkbTypes)
 from qgis.PyQt.QtCore import QObject, QProcess, QUrl
 from qgis.PyQt.QtGui import QDesktopServices
 from qgis.PyQt.QtWidgets import QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QLabel, QLineEdit, QMessageBox, QVBoxLayout
 
 from . import paths
+from .columns_dialog import ColumnsDialog, ZoneDialog, fields_module
 from .env_manager import clean_env, hide_console
-from .i18n import t
+from .i18n import lang, t
 
 YES = QMessageBox.StandardButton.Yes
 
@@ -42,7 +43,21 @@ def _read_json(path):
         return {}
 
 
-def write_config(results_dir: str, contracts: str = None) -> dict:
+def mapping_file(path: str) -> str:
+    """The column mapping kept beside a contracts file, so it travels with it (a flash drive, another computer)."""
+    return os.path.splitext(path)[0] + ".columns.json"
+
+
+def saved_mapping(path: str, cfg: dict):
+    """The person's columns for this contracts source: {} is "automatic, confirmed"; None is never asked."""
+    if path and path != FROM_RUNS:
+        beside = _read_json(mapping_file(path))
+        if isinstance(beside.get("map"), dict):
+            return beside["map"]
+    return (cfg.get("column_maps") or {}).get(os.path.normcase(path))
+
+
+def write_config(results_dir: str, contracts: str = None, mapping: dict = None, chosen: str = None) -> dict:
     """This computer's settings file for the dashboard. Choices already in it are kept; the folders are kept current."""
     path = os.path.join(data_dir(), "dashboard.json")
     template = _read_json(os.path.join(code_root(), "dashboard", "dashboard.json"))
@@ -54,8 +69,21 @@ def write_config(results_dir: str, contracts: str = None) -> dict:
         beside = os.path.normpath(os.path.join(code_root(), "dashboard", spec.get("path", "")))
         spec["path"] = beside if os.path.isfile(beside) else ""
     if contracts is not None:                 # "" = the person chose to work without a contracts file
+        if chosen is not None or contracts != spec.get("path", ""):
+            spec["chosen"] = chosen or ""     # the layer the person picked, for a file without the usual contracts layer
         spec["path"] = contracts
         cfg["no_contracts"] = not contracts
+    source = spec.get("path", "")
+    if mapping is not None and source:          # asked once: remembered for this source, here and beside the file
+        cfg["column_maps"] = dict(cfg.get("column_maps") or {}, **{os.path.normcase(source): mapping})
+        if source != FROM_RUNS:
+            try:
+                with open(mapping_file(source), "w", encoding="utf-8") as f:
+                    json.dump({"map": mapping}, f, ensure_ascii=False, indent=2)
+            except OSError:
+                pass                            # a read-only folder: this computer still remembers it
+    known = mapping if mapping is not None else saved_mapping(source, cfg)
+    spec["map"] = known or {}
     cfg["contracts"] = spec
     os.makedirs(data_dir(), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
@@ -64,7 +92,6 @@ def write_config(results_dir: str, contracts: str = None) -> dict:
 
 
 FROM_RUNS = "runs"           # the contracts are the farm layers the analyses were run with
-PARCEL_COLUMNS = ("parcel_no", "رقم_القطعه", "رقم_القطعة")
 
 
 def run_farms(results_dir: str) -> bool:
@@ -73,11 +100,20 @@ def run_farms(results_dir: str) -> bool:
                for p in glob.glob(os.path.join(glob.escape(results_dir), "*", "run_summary.json")))
 
 
+def holds_contracts(columns, spec: dict) -> bool:
+    """A layer with a parcel number, a contract number or a holder, or a column the person mapped to a field."""
+    colmap = fields_module(code_root())
+    chosen = {v for v in (spec.get("map") or {}).values() if v != colmap.NONE}
+    return bool(set(columns) & chosen) or any(colmap.find(columns, k) for k in ("parcel_no", "contract_no", "holder"))
+
+
 def contracts_ok(path: str, spec: dict) -> bool:
     """A GeoPackage of contracts: the cleaned contracts layer, or farm polygons with a parcel number (so that a
     boundaries file picked by mistake is refused)."""
     if not path or not os.path.isfile(path):
         return False
+    if chosen_layer(path, spec) is not None:
+        return True
     layer = QgsVectorLayer(f"{path}|layername={spec.get('layer', '')}", "contracts", "ogr")
     if layer.isValid():
         names = {f.name() for f in layer.fields()}
@@ -87,9 +123,36 @@ def contracts_ok(path: str, spec: dict) -> bool:
         name = item.split(QgsDataProvider.sublayerSeparator())[1]
         other = QgsVectorLayer(f"{path}|layername={name}", name, "ogr")
         if other.isValid() and other.geometryType() == QgsWkbTypes.GeometryType.PolygonGeometry:
-            if any(f.name() in PARCEL_COLUMNS for f in other.fields()):
+            if holds_contracts([f.name() for f in other.fields()], spec):
                 return True
     return False
+
+
+def _polygons(path: str, name: str):
+    layer = QgsVectorLayer(f"{path}|layername={name}", name, "ogr")
+    return layer if layer.isValid() and layer.geometryType() == QgsWkbTypes.GeometryType.PolygonGeometry else None
+
+
+def chosen_layer(path: str, spec: dict):
+    """The layer the person linked in this very file, or None."""
+    name = spec.get("chosen") or ""
+    if not name or os.path.normcase(os.path.normpath(path)) != os.path.normcase(os.path.normpath(spec.get("path") or ".")):
+        return None
+    return _polygons(path, name)
+
+
+def saved_link() -> dict:
+    """The contracts setting this person saved ({} before anything was saved; the template does not count)."""
+    return dict(_read_json(os.path.join(data_dir(), "dashboard.json")).get("contracts") or {})
+
+
+def saved_layer():
+    """The linked contracts layer, ready to be put on the map for an analysis, or None."""
+    spec = saved_link()
+    path = spec.get("path", "")
+    if not path or path == FROM_RUNS or not os.path.isfile(path):
+        return None
+    return chosen_layer(path, spec) or next(contract_layers(path, spec), None)
 
 
 def contracts_spec() -> dict:
@@ -109,11 +172,14 @@ def contract_layers(path: str, spec: dict):
     first = spec.get("layer") or ""
     if first and load(first):
         yield load(first)
+    picked = chosen_layer(path, spec)
+    if picked is not None and spec["chosen"] != first:
+        yield picked
     whole = QgsVectorLayer(path, "file", "ogr")
     for item in (whole.dataProvider().subLayers() if whole.isValid() else []):
         name = item.split(QgsDataProvider.sublayerSeparator())[1]
-        layer = load(name) if name != first else None
-        if layer is not None and any(f.name() in PARCEL_COLUMNS for f in layer.fields()):
+        layer = load(name) if name not in (first, spec.get("chosen") if picked is not None else None) else None
+        if layer is not None and holds_contracts([f.name() for f in layer.fields()], spec):
             yield layer
 
 
@@ -161,13 +227,54 @@ def is_stale(results_dir: str) -> bool:
 def old_data() -> bool:
     """True when the data was prepared by an older version (no true-colour pictures, no names from the register)."""
     manifest = _read_json(os.path.join(data_dir(), "manifest.json"))
-    return bool(manifest) and manifest.get("format", 1) < 7
+    return bool(manifest) and manifest.get("format", 1) < 10
 
 
 def contracts_changed(contracts: str) -> bool:
     """True when the data was prepared with another contracts file (or without one) than the one chosen now."""
     before = _read_json(os.path.join(data_dir(), "manifest.json")).get("contracts_source")
     return before is not None and os.path.normcase(before) != os.path.normcase(os.path.normpath(contracts) if contracts else "")
+
+
+def saved_zones() -> dict:
+    """{kind: spec} of the extra polygon layers this person linked (irrigation projects, sectors)."""
+    return dict(_read_json(os.path.join(data_dir(), "dashboard.json")).get("zones") or {})
+
+
+def write_zone(results_dir: str, kind: str, spec: dict = None):
+    """Links or (with None) removes one extra layer."""
+    cfg = write_config(results_dir)
+    path = cfg.pop("_path")
+    zones = dict(cfg.get("zones") or {})
+    zones.pop(kind, None)
+    if spec:
+        zones[kind] = spec
+    cfg["zones"] = zones
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+
+
+def link_summary(columns, spec: dict) -> list:
+    """[(field name, column or None)] as the preparation will read them, then the person's own fields."""
+    colmap = fields_module(code_root())
+    mapping, configured = spec.get("map") or {}, spec.get("fields") or {}
+    out = []
+    for key, arabic, english, _ in colmap.TARGETS:
+        known = configured.get(key)
+        col = known if key not in mapping and known in columns else colmap.pick(columns, key, mapping)
+        out.append((arabic if lang() == "ar" else english, col))
+    out += [(label, col if col in columns else None) for _, label, col in colmap.extras(mapping)]
+    return out
+
+
+def settings_changed(spec: dict) -> bool:
+    """True when the data was prepared with another contracts file, layer or column mapping than the saved one."""
+    manifest = _read_json(os.path.join(data_dir(), "manifest.json"))
+    if not manifest:
+        return False
+    return (contracts_changed(spec.get("path", "")) or manifest.get("contracts_map", {}) != (spec.get("map") or {})
+            or manifest.get("zones", {}) != saved_zones()
+            or manifest.get("contracts_chosen", spec.get("chosen") or "") != (spec.get("chosen") or ""))
 
 
 def server_answers(port: int) -> bool:
@@ -235,7 +342,10 @@ class DashboardLink(QObject):
     def _busy(self, on):
         self.panel.btn_dash.setEnabled(not on)
         self.panel.btn_dash_contracts.setEnabled(not on)
+        self.panel.btn_dash_cols.setEnabled(not on)
         self.panel.btn_dash_load.setEnabled(not on)
+        self.panel.btn_link.setEnabled(not on)
+        self.panel.btn_unlink.setEnabled(not on)
 
     def _say(self, key, **kw):
         self.panel.lbl_dash.setText(t(key, **kw))
@@ -300,6 +410,117 @@ class DashboardLink(QObject):
             return write_config(results, picked) if picked else None
         return None
 
+    def _columns_source(self, spec, results):
+        """(layer, text for the dialog) holding the columns to map: the contracts file, or the newest run's farm layer."""
+        path = spec.get("path", "")
+        if path == FROM_RUNS:
+            farms = [p for p in (os.path.join(os.path.dirname(s), "farms_in.gpkg")
+                                 for s in sorted(glob.glob(os.path.join(glob.escape(results), "*", "run_summary.json")),
+                                                 key=os.path.getmtime, reverse=True)) if os.path.isfile(p)]
+            if not farms:
+                return None, ""
+            layer = QgsVectorLayer(f"{farms[0]}|layername=farms_in", "farms", "ogr")
+            return (layer, os.path.basename(os.path.dirname(farms[0]))) if layer.isValid() else (None, "")
+        picked = chosen_layer(path, spec)
+        if picked is not None and not (path.lower().endswith(".gpkg") and _polygons(path, spec.get("layer") or "-")):
+            return picked, os.path.basename(path)
+        for layer in contract_layers(path, spec):
+            if holds_contracts([f.name() for f in layer.fields()], spec):
+                return layer, os.path.basename(path)
+        whole = QgsVectorLayer(path, "file", "ogr")     # nothing recognised: the first polygon layer, to be mapped
+        for item in (whole.dataProvider().subLayers() if whole.isValid() else []):
+            name = item.split(QgsDataProvider.sublayerSeparator())[1]
+            layer = QgsVectorLayer(f"{path}|layername={name}", name, "ogr")
+            if layer.isValid() and layer.geometryType() == QgsWkbTypes.GeometryType.PolygonGeometry:
+                return layer, os.path.basename(path)
+        return None, ""
+
+    def _ask_columns(self, cfg, results):
+        """Shows the columns dialog; the settings with the new choices, or None when it was closed."""
+        spec = cfg["contracts"]
+        layer, source = self._columns_source(spec, results)
+        if layer is None:
+            QMessageBox.information(self.panel, t("title"), t("cols_no_source"))
+            return None
+        configured = spec.get("fields") or {}
+        dialog = ColumnsDialog(self.panel, fields_module(code_root()), layer, source, spec.get("map") or {}, configured)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return write_config(results, mapping=dialog.mapping())
+
+    def save_link(self, layer) -> bool:
+        """"Save and map the columns": the layer on the Run tab becomes the contracts of the dashboard. Cancel changes nothing."""
+        parts = QgsProviderRegistry.instance().decodeUri("ogr", layer.source()) if layer.providerType() == "ogr" else {}
+        path = os.path.normpath(parts.get("path") or "") if parts.get("path") else ""
+        results = self._results_dir()
+        ours = tuple(os.path.normcase(os.path.abspath(d)) + os.sep for d in (data_dir(), results))
+        if not os.path.isfile(path):
+            QMessageBox.warning(self.panel, t("title"), t("link_not_file"))
+            return False
+        if os.path.basename(path) in ("result.gpkg", "analysis.gpkg") or os.path.normcase(os.path.abspath(path)).startswith(ours):
+            QMessageBox.warning(self.panel, t("title"), t("link_is_output"))
+            return False
+        name = parts.get("layerName") or os.path.splitext(os.path.basename(path))[0]
+        cfg = dict(contracts_spec(), path=path, chosen=name)
+        known = saved_mapping(path, _read_json(os.path.join(data_dir(), "dashboard.json")))
+        cfg["map"] = known or {}
+        source, label = self._columns_source(cfg, results)
+        if source is None:
+            QMessageBox.warning(self.panel, t("title"), t("link_not_file"))
+            return False
+        dialog = ColumnsDialog(self.panel, fields_module(code_root()), source, label, cfg["map"], cfg.get("fields") or {},
+                               save_text=t("cols_save_link"))
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        write_config(results, path, dialog.mapping(), chosen=name)
+        QgsSettings().setValue("cropmonitor/contracts_dir", os.path.dirname(path))
+        self.panel.show_link()
+        return True
+
+    def link_zone(self, kind: str) -> bool:
+        """An irrigation-projects or sectors layer: chosen once, used by every preparation until it is removed."""
+        if not self._ready():
+            return False
+        dialog = ZoneDialog(self.panel, fields_module(code_root()), kind, saved_zones().get(kind) or {},
+                            QgsSettings().value("cropmonitor/contracts_dir", ""))
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        value = dialog.value()
+        if not os.path.isfile(value["path"]):
+            QMessageBox.warning(self.panel, t("title"), t("link_not_file"))
+            return False
+        write_zone(self._results_dir(), kind, value)
+        self.panel.show_link()
+        return True
+
+    def forget_zone(self, kind: str):
+        if QMessageBox.question(self.panel, t("title"), t("zone_forget_q")) == YES:
+            write_zone(self._results_dir(), kind)
+            self.panel.show_link()
+
+    def forget_link(self) -> bool:
+        if QMessageBox.question(self.panel, t("title"), t("link_forget_q")) != YES:
+            return False
+        write_config(self._results_dir(), "")
+        self.panel.show_link()
+        return True
+
+    def map_columns(self):
+        """The "Contracts columns" button: say which column is which, then prepare again."""
+        if not self._ready():
+            return
+        results = self._results_dir()
+        cfg = write_config(results)
+        if not cfg["contracts"].get("path"):
+            QMessageBox.information(self.panel, t("title"), t("cols_no_source"))
+            return
+        cfg = self._ask_columns(cfg, results)
+        if cfg is None:
+            return
+        self.panel.show_link()
+        if glob.glob(os.path.join(results, "*", "run_summary.json")):
+            self._prepare(cfg)
+
     def choose_contracts(self):
         """The "Contracts file" button: add or change the file, then prepare again."""
         if not self._ready():
@@ -312,7 +533,8 @@ class DashboardLink(QObject):
         have = os.path.isfile(os.path.join(data_dir(), "manifest.json"))
         if have and contracts_changed(picked) and QMessageBox.question(self.panel, t("title"), t("dash_contracts_change_q")) != YES:
             return
-        self._prepare(write_config(results, picked))
+        self._prepare(write_config(results, picked))           # asks for its columns only the first time
+        self.panel.show_link()
 
     # ---------- open ----------
     def open(self):
@@ -326,19 +548,22 @@ class DashboardLink(QObject):
         cfg = write_config(results)
         newer = is_stale(results)
         old = old_data()
-        if have and not newer and not old and not contracts_changed(cfg["contracts"].get("path", "")):
+        if have and not newer and not old and not settings_changed(cfg["contracts"]):
             self._account(cfg)                                # nothing to prepare: the contracts file is not needed
             return
         cfg = self._contracts(cfg, results)
         if cfg is None:
             return
-        must = not have or old or contracts_changed(cfg["contracts"].get("path", ""))
+        must = not have or old or settings_changed(cfg["contracts"])
         if must or (newer and QMessageBox.question(self.panel, t("title"), t("dash_update_q")) == YES):
             self._prepare(cfg)
         else:
             self._account(cfg)
 
     def _prepare(self, cfg):
+        results = self._results_dir()
+        if cfg["contracts"].get("path") and saved_mapping(cfg["contracts"]["path"], cfg) is None:
+            cfg = self._ask_columns(cfg, results) or cfg       # once per contracts file; closing it means "automatic"
         self.stop()                   # the server reads the prepared files when it starts, so it is started again after
         self._say("dash_preparing")
 

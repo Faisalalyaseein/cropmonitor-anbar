@@ -23,6 +23,7 @@
  <nav><button id="nav-stats"><svg class="i"><use href="#i-chart"/></svg>الإحصائيات</button><button id="nav-map" class="on"><svg class="i"><use href="#i-map"/></svg>الخارطة</button><button id="nav-reg"><svg class="i"><use href="#i-doc"/></svg>العقود</button><button id="nav-users" hidden>المستخدمين</button></nav>
  <span class="sp"></span>
  <button id="visit-btn" hidden title="قائمة زيارة للموبايل، واستيراد نتائجها">📱 زيارة</button>
+ <button id="colbtn" hidden title="أي عمود بملف العقود يعني شنو">⚙ ربط الأعمدة</button>
  <button id="handover" hidden title="صدّر أو استورد اللي انكتب على الجهاز">🔁 تسليم</button>
  <span class="seg" id="mode" role="group" aria-label="الوضع"><button data-mode="" class="on" title="تصفح وبحث وطباعة">عرض</button><button data-mode="work" title="تصنيف الحقول وتعديلها وإدخال الأسماء">شغل</button></span>
  <select id="year" aria-label="السنة"></select>
@@ -39,7 +40,9 @@
  <label>المحصول / الصنف<select id="f-crop"></select></label>
  <button id="more" aria-expanded="false">فلاتر أكثر</button>
  <label class="more">المقاطعة<select id="f-sec"></select></label>
- <label class="more">حالة العقد<select id="f-st"><option value="">الكل</option><option value="planted">مزروع</option><option value="partial">جزئياً</option><option value="not_planted">غير مزروع</option></select></label>
+ <label class="more zonef" hidden>مشروع الري<select id="f-zp"></select></label>
+ <label class="more zonef" hidden>المقاطعة (طبقة)<select id="f-zs"></select></label>
+ <label class="more">حالة العقد<select id="f-st"><option value="">الكل</option><option value="planted">مزروع</option><option value="partial">جزئياً</option><option value="not_planted">غير مزروع</option><option value="emerged">طلعت بيه خضرة</option><option value="not_yet">ما بيّن بعد</option><option value="green_before">خضرا من قبل</option></select></label>
  <label class="more">نوع الري<select id="f-irr"></select></label>
  <label class="more">النمط<select id="f-k"><option value="">الكل</option><option value="pivot">محور</option><option value="probable">محور محتمل</option><option value="field">خضرة أخرى</option><option value="other">طحالب وخضرة حضرية</option></select></label>
  <label class="more">الشتوي والصيفي<select id="f-sea"></select></label>
@@ -49,8 +52,9 @@
  <span id="chips"></span>
  <button id="clear">مسح الفلاتر</button>
  <span class="sp"></span>
- <span class="sample" id="sample" hidden>أسماء أصحاب العقود تجريبية</span>
+ <span class="sample" id="sample" hidden></span>
 </div>
+<div id="odd" hidden>تحليل بتواريخ غير الموسم: العتبات مضبوطة لنيسان، فأرقامه للمقارنة مو حصر للمزروع</div>
 <section id="stats" hidden></section>
 <section id="users" hidden></section>
 <section id="reg" hidden></section>
@@ -69,6 +73,8 @@
    <label><input type="checkbox" data-l="contracts" checked> العقود الزراعية 🔒</label>
    <label><input type="checkbox" data-l="admin" checked> حدود النواحي</label>
    <label><input type="checkbox" data-l="river" checked> النهر</label>
+   <label hidden><input type="checkbox" data-l="zp" checked> حدود مشاريع الري</label>
+   <label hidden><input type="checkbox" data-l="zs" checked> حدود طبقة المقاطعات</label>
    <label><input type="checkbox" data-l="numbers" checked> أرقام القطع المعدلة (عند التقريب)</label>
    <p class="note">للاستخدام الداخلي: البيانات بيها معلومات عقود فلا تنشارك.<br>
    صورة وحدة بوقت الذروة وعتبات ما متحقق منها، فلا تعتبر دليلاً قانونياً.<br>
@@ -102,6 +108,7 @@
   <div id="mtable" hidden></div>
  </div>
 </main>
+<dialog id="colmap" aria-label="ربط أعمدة العقود"></dialog>
 <script src="vendor/leaflet/leaflet.js"></script>
 <script src="label.js"></script>
 <script src="stats.js"></script>
@@ -115,6 +122,7 @@
 <script src="newcontract.js"></script>
 <script src="handover.js"></script>
 <script src="field.js"></script>
+<script src="columns.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

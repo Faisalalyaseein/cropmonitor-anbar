@@ -107,7 +107,7 @@ def test_page_and_data(served):
         status, headers, body = ask(served, "/api/" + name)
         assert status == 200 and json.loads(body), name
     meta = json.loads(ask(served, "/api/meta")[2])
-    assert meta["sample_names"] and meta["runs"][0]["ndvi"] and meta["places"][0]["nahia_ar"] == "تجربة"
+    assert not meta["sample_names"] and meta["runs"][0]["ndvi"] and meta["places"][0]["nahia_ar"] == "تجربة"
     assert [r["year"] for r in meta["runs"]] == [2026]
 
     fields = json.loads(ask(served, "/api/fields")[2])["features"]
@@ -124,9 +124,9 @@ def test_compressed_when_asked(served):
     assert gzip.decompress(body) == ask(served, "/api/fields")[2]
 
 
-def test_contracts_carry_the_sample_mark(served):
+def test_contracts_carry_no_invented_name(served):
     contracts = json.loads(ask(served, "/api/contracts")[2])["features"]
-    assert contracts and all(f["properties"]["sample"] == 1 and "(تجريبي)" in f["properties"]["holder"] for f in contracts)
+    assert contracts and all(f["properties"]["sample"] == 0 and not f["properties"]["holder"] for f in contracts)
     assert {f["properties"]["st"] for f in contracts} <= {"planted", "partial", "not_planted"}
 
 

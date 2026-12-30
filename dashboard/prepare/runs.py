@@ -1,4 +1,5 @@
 """Find the finished engine runs and pick the one to show per area, year and season."""
+import datetime as dt
 import json
 import os
 
@@ -8,6 +9,19 @@ import pyogrio
 def _json(path):
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+# the images of a season's own analysis fall in these months (the plugin's default windows are April and July)
+SEASON_MONTHS = {"winter": (4, 5), "summer": (7, 8)}
+
+
+def period_of(engine_season, start, end):
+    """"winter" or "summer" for a season's own analysis, else "mMM": an analysis of other dates (early, mid-season...)
+    stands by itself under its month, and never replaces the season's result."""
+    last = dt.date.fromisoformat(end[:10])
+    first = dt.date.fromisoformat(start[:10]) if start else last
+    month = (first + (last - first) / 2).month
+    return engine_season if month in SEASON_MONTHS.get(engine_season, ()) else f"m{month:02d}"
 
 
 def read_run(folder):
@@ -30,7 +44,7 @@ def read_run(folder):
         "area": unit or summary.get("aoi") or name,
         "layer": boundary.get("layer"),
         "field": boundary.get("name_field"),
-        "season": cfg.get("season") or "winter",
+        "season": period_of(cfg.get("season") or "winter", window.get("start"), window["end"]),
         "year": int(window["end"][:4]),
         "image_start": window.get("start"),
         "image_end": window["end"],

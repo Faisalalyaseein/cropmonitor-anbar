@@ -66,32 +66,32 @@ function sheetHtml() {
   const {entry, row, run, at} = sheet, p = row.part.p;
   const place = meta.places.find(x => x.nahia === p.n) || {};
   const made = new Date().toLocaleDateString('en-CA');
-  const number = `${innerNo(entry.id)}-${row.y}${row.s === 'summer' ? 'S' : 'W'}-${made.replaceAll('-', '')}`;
+  const number = `${innerNo(entry.id)}-${row.y}${oddPeriod(row.s) ? row.s.toUpperCase() : row.s === 'summer' ? 'S' : 'W'}-${made.replaceAll('-', '')}`;
   const cell = (t, v) => `<tr><th>${t}</th><td>${v}</td></tr>`;
   const table = rows => `<table class="info">${rows.map(r => cell(...r)).join('')}</table>`;
   const history = contractHistory(entry);
   return `<header class="shead">
       <img src="img/logo-agri.png" alt="مديرية زراعة الأنبار">
       <div class="who"><b>محافظة الأنبار</b><span>مديرية الزراعة في الأنبار</span><span>الشعبة الزراعية: ${known(entry.p.div, 'غير مسجلة')}</span></div>
-      <div class="title"><h1>خارطة عقد زراعي</h1><span>الموسم ${SEASON[row.s]} <bdi>${row.y}</bdi></span></div>
+      <div class="title"><h1>خارطة عقد زراعي</h1><span>${periodName(row.s)} <bdi>${row.y}</bdi></span></div>
     </header>
     <div class="holder"><span>المتعاقد: <b>${holderText(p)}</b></span><span>رقم العقد: <b>${known(p.number, 'غير مدخل')}</b></span></div>
     <div class="mapbox">
       <div id="sheetmap" dir="ltr"></div>
       <div class="north" aria-label="الشمال">▲<span>شمال</span></div>
-      <div class="key"><span><i class="k-contract"></i>حدود العقد</span><span><i class="k-planted"></i>المزروع داخله</span><span><i class="k-other"></i>عقود مجاورة (رقم القطعة)</span></div>
+      <div class="key"><span><i class="k-contract"></i>حدود العقد</span><span><i class="k-planted"></i>${isEarly(row.s) ? 'الخضرة الجديدة داخله' : 'المزروع داخله'}</span><span><i class="k-other"></i>عقود مجاورة (رقم القطعة)</span></div>
     </div>
     <p class="bgnote" id="sheet-bg"></p>
     <div class="result">
-      <div><b>${fmt(dunum(row.got))}</b><span>دونم مزروع</span></div>
-      <div><b><bdi>${row.pct}%</bdi></b><span>نسبة الزرع</span></div>
+      <div><b>${fmt(dunum(row.got))}</b><span>دونم ${grownWord(row.s)}</span></div>
+      <div><b><bdi>${row.pct}%</bdi></b><span>${isEarly(row.s) ? 'نسبة الخضرة' : 'نسبة الزرع'}</span></div>
       <div><b>${fmt(dunum(row.ha))}</b><span>دونم على الخارطة</span></div>
       <div><b>${stateTag(row.st)}</b><span>حالة العقد</span></div>
     </div>
     <div class="cols">
       ${table([['القضاء', esc(p.qar || place.qadaa_ar || 'غير معروف')], ['الناحية', esc(nahiaAr(p.n))], ['المقاطعة', sectorText(p)],
         ['القطعة', known(p.par, 'غير مسجلة')], ['مركز العقد', UTM(at)], ['العرض والطول', `<bdi>${at.lat.toFixed(5)}, ${at.lng.toFixed(5)}</bdi>`]])}
-      ${table([['رقم الإضبارة', known(p.file, 'غير مدخل')], ['الإفراز', known(p.ifraz, 'غير مدخل')], ['رقم المزارع', known(p.farmer, 'غير مدخل')], ['رمز نوع العقد', known(entry.p.ct)],
+      ${table([['رقم الإضبارة', known(p.file, 'غير مدخل')], ['الإفراز', known(p.ifraz, 'غير مدخل')], ['رقم المزارع', known(p.farmer, 'غير مدخل')], ['رمز نوع العقد', known(entry.p.ct)], ...ownFields(entry.p).map(([t, v]) => [esc(t), known(v)]),
         ...(p.new ? [['طبيعة الأرض', known(p.land)], ['مصدر المعلومة', known(p.src)]] : []),
         ['المساحة المسجلة', p.dec ? `<bdi>${fmt(p.dec)}</bdi> دونم` : 'غير مسجلة'], ['تاريخ الصور', dates(run)], ['رقم داخلي', `<bdi>${innerNo(entry.id)}</bdi>`]])}
     </div>

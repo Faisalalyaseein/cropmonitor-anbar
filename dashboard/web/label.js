@@ -36,10 +36,9 @@ function applyRecords(records) {               // merged into what is known; a n
 }
 function applyHolders(holders) {
   for (const c of contracts) {
-    c.p.holder0 ??= c.p.holder; c.p.sample0 ??= c.p.sample;
+    c.p.holder0 ??= c.p.holder;
     const entered = holders[c.p.id] || {};
     c.p.holder = entered.name || c.p.holder0;
-    c.p.sample = entered.name ? 0 : c.p.sample0;
     c.p.farmer = entered.farmer || c.p.fn || ''; c.p.number = entered.number || c.p.cn || '';
     c.p.file = entered.file || c.p.fno || ''; c.p.ifraz = entered.ifraz || c.p.ifz || '';
   }
@@ -75,12 +74,12 @@ function contractCard(c) {
   const p = c.p, own = fields.filter(f => f.p.in && f.p.cu === p.id && runInfo(f.p.run).area === p.a && inSeason(f.p.run));
   const pieces = own.filter(f => f.p.f || f.p.lab);
   const holder = !isAdmin() ? '' : `<form id="holder" data-id="${esc(p.id)}"><label>اسم صاحب العقد
-      <input name="name" maxlength="100" value="${p.sample ? '' : esc(p.holder)}" placeholder="${p.sample ? 'الاسم الحالي تجريبي' : ''}" autocomplete="off"></label>
+      <input name="name" maxlength="100" value="${esc(p.holder || '')}" autocomplete="off"></label>
     <button>حفظ الاسم</button></form>`;
   return {
     head: `🔒 عقد، قطعة ${esc(tidy(p.par))}`,
     tiles: [[stateOf(p.st)[0], 'حالة العقد'], [`<bdi>${fmt(dunum(p.ha))}</bdi> دونم`, 'مساحة العقد بالمنطقة']],
-    body: `<dl><dt>المقاطعة</dt><dd>${sectorText(p)}</dd>${contractRows(c)}<dt>المزروع</dt><dd><bdi>${fmt(dunum(p.got))}</bdi> دونم</dd></dl>
+    body: `<dl><dt>المقاطعة</dt><dd>${sectorText(p)}</dd>${contractRows(c)}<dt>${isEarly(p.s) ? 'الخضرة الجديدة' : 'المزروع'}</dt><dd><bdi>${fmt(dunum(p.got))}</bdi> دونم</dd></dl>
       ${addedRows(p)}${visitRows(p.id)}<button type="button" data-sheet="${esc(p.id)}">🖨️ خارطة العقد للطباعة</button>
       ${isAdmin() ? holder + (pieces.length ? `<button type="button" data-pieces="${esc(p.id)}">صنف حقول هذا العقد (${pieces.length})</button>` : '') : ''}
       <p class="note">حدود العقد وبياناته مقفولة. حالة العقد محسوبة آلياً وما تتغير بالتصنيف.</p>`,

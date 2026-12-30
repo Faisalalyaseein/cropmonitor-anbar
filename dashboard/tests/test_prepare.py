@@ -69,10 +69,10 @@ def test_contract_state(world):
     assert state["c"] == ("not_planted", 0.0)
 
 
-def test_sample_names_are_flagged_and_real_ones_kept(world):
+def test_names_are_never_invented_and_real_ones_kept(world):
     m, _, C = run_it(world)
-    assert m["contracts_file"] == "contracts_sample.gpkg" and m["sample_names"]
-    assert (C.is_sample == 1).all() and C.holder_name.str.endswith("(تجريبي)").all()
+    assert m["contracts_file"] == "contracts.gpkg" and not m["sample_names"]
+    assert (C.is_sample == 0).all() and (C.holder_name.fillna("") == "").all()
 
     cfg = load_config(world / "dashboard.json")
     cfg["contracts"]["fields"]["holder"] = "owner"
@@ -157,7 +157,7 @@ def test_a_farm_layer_with_arabic_columns_works(world):
     m = prepare(cfg, say=lambda *_: None)
     got = gpd.read_file(world / "out" / m["contracts_file"]).set_index("parcel_no")
     assert sorted(got.index) == ["12", "13", "14"] and got.sector_no["12"] == "7" and got.sector_name["13"] == "اسم"
-    assert got.declared_dunum["12"] == 100 and got.contract_uid.str.startswith("g-").all() and (got.is_sample == 1).all()
+    assert got.declared_dunum["12"] == 100 and got.contract_uid.str.startswith("g-").all() and (got.is_sample == 0).all()
 
 
 def test_a_file_without_parcel_numbers_is_refused(world):
@@ -201,7 +201,7 @@ def test_true_colour_is_taken_from_the_download_cache(world):
             dst.write(np.full(size, value, "uint8"), band)
     cfg = load_config(world / "dashboard.json")
     m = prepare(cfg, say=lambda *_: None)
-    assert m["format"] == 7 and m["runs"][0]["truecolor"] == "tc/Test_new.tif"
+    assert m["format"] == 10 and m["runs"][0]["truecolor"] == "tc/Test_new.tif"
     data = Data(cfg)
     meta = json.loads(data.json["meta"])["runs"][0]
     assert meta["truecolor"] and meta["ndvi"] and meta["bounds"] and meta["name"]
@@ -221,7 +221,7 @@ def _farms(tmp_path, **columns):
     square = [sq(i * 200, 0, i * 200 + 100, 100) for i in range(2)]
     frame = gpd.GeoDataFrame(dict({"رقم_القطعه": ["1", "2"]}, **columns), geometry=square, crs=32638)
     frame.to_file(tmp_path / "farms.gpkg", layer="farms", driver="GPKG")
-    return build.with_holder_names(build.read_farm_layer(tmp_path / "farms.gpkg", "farms"))
+    return build.with_register(build.read_farm_layer(tmp_path / "farms.gpkg", "farms"))
 
 
 def test_names_and_numbers_are_read_from_the_register_columns(tmp_path):
@@ -230,7 +230,7 @@ def test_names_and_numbers_are_read_from_the_register_columns(tmp_path):
     assert list(C.contract_no) == ["24/35", "7"] and list(C.is_sample) == [0, 0]
 
 
-def test_a_file_without_names_or_numbers_gets_flagged_sample_names(tmp_path):
+def test_a_file_without_names_or_numbers_shows_none(tmp_path):
     C = _farms(tmp_path)
-    assert list(C.is_sample) == [1, 1] and all("تجريبي" in n for n in C.holder_name)
+    assert list(C.is_sample) == [0, 0] and list(C.holder_name) == ["", ""]
     assert list(C.contract_no) == ["", ""]

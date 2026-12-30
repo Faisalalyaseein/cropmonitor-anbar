@@ -23,6 +23,7 @@ from shapely.ops import split
 
 from . import newcontract
 from .accounts import Refused
+from ..prepare import zones
 from .data import FIELD_COLUMNS, features
 from .edits import CONFIDENCE, SOURCES
 
@@ -443,6 +444,7 @@ class Shapes:
                        "ndvi_jan"):                                          # not every piece carries them
             if column not in frame.columns:
                 frame[column] = None
+        frame = zones.assign(frame, self.data.zone_layers)       # a drawn or cut piece is placed by its own shape
         made = [self.how.get(r["uid"], {}) for r in records]
         for column in ("ed", "at", "who", "src"):
             frame[column] = [m.get(column) for m in made]
@@ -459,7 +461,9 @@ class Shapes:
         if not self.contract_rows:
             return {"type": "FeatureCollection", "features": []}
         columns = dict(newcontract.COLUMNS, **newcontract.ADDED)
-        return json.loads(features(newcontract.frame_of(self.contract_rows), columns, simplify=0.0))
+        frame = zones.assign(newcontract.frame_of(self.contract_rows), self.data.zone_layers)
+        columns.update(zp="zone_project", zs="zone_sector")
+        return json.loads(features(frame, columns, simplify=0.0))
 
     # ---------- a contract added by hand ----------
     def locate(self, body):

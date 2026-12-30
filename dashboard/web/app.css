@@ -336,3 +336,18 @@ button.danger{color:#C62828;border-color:#C62828}
   body.printsheet .rpage{margin:0;box-shadow:none;break-after:page;page-break-after:always}
   body.printsheet .rpage:last-child{break-after:auto;page-break-after:auto}
 }
+
+.nbar{display:block;width:44px;height:4px;margin-top:2px;background:#E4E9EC;border-radius:2px}.nbar b{display:block;height:4px;background:#2A78D6;border-radius:2px}
+.hist td,.hist th{padding-inline:4px;font-size:11.5px}
+#odd{background:#FFF3CD;border-bottom:1px solid #E0A800;padding:4px 14px;font-size:12px}
+#odd[hidden]{display:none}
+
+/* the column mapping of the contracts file */
+#colmap{margin:auto;width:min(1000px,96vw);max-height:92vh;overflow:auto;border:0;border-radius:12px;padding:16px;box-shadow:0 10px 40px rgba(0,0,0,.35)}
+#colmap::backdrop{background:rgba(28,37,41,.55)}
+#colmap td.smp{white-space:normal;max-width:240px;color:var(--muted)}
+#colmap td{white-space:normal}
+#colmap tbody tr{cursor:default}
+#colmap .xrow{display:flex;gap:8px;margin:4px 0}
+#colmap .xrow input{flex:1;border:1px solid var(--line);border-radius:8px;padding:4px 8px}
+#colmap .bad{color:#B45309}

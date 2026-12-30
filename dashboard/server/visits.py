@@ -32,7 +32,9 @@ MAX_GPKG = 32 * 1024 * 1024
 FIELD_VISIT = SOURCES[1]                       # «زيارة ميدانية»
 LATE_DAYS = 90                                 # later than this after the images, a yearly crop is not that season's
 WHY = {"outside": "مزروع خارج العقود", "notplanted": "عقد ما مزروع", "check": "يحتاج تأكيد", "picked": "اختيار يدوي"}
-SEASON = {"winter": "شتوي", "summer": "صيفي"}
+MONTHS = ("كانون الثاني", "شباط", "آذار", "نيسان", "أيار", "حزيران", "تموز", "آب", "أيلول", "تشرين الأول", "تشرين الثاني", "كانون الأول")
+SEASON = {"winter": "شتوي", "summer": "صيفي", **{f"m{i:02d}": "تحليل " + m for i, m in enumerate(MONTHS, 1)},
+          **{f"e{i:02d}": "طلوع مبكر " + MONTHS[i - 1] for i in (12, 1, 2, 3)}}
 REACHED = {"yes": "وصلت", "seen": "شفتها من بعيد", "no": "ما وصلت"}
 ANSWERS = ("reached", "cls", "crop", "irr", "note", "photo", "observer")
 

@@ -136,6 +136,23 @@ function bars(items, filter, unit = 'حقل') {               // [label, dunum, 
     <span>${i[0]}</span><div><div style="width:${100 * i[1] / max}%;background:${i[3] || '#37474F'}"></div></div><bdi>${fmt(i[1])} دونم · ${fmt(i[2])} ${unit}</bdi></div>`).join('');
 }
 
+/* One box for each linked layer: the planted area of every irrigation project or sector, pressed to filter by it. */
+function zoneBoxes() {
+  const kinds = [['project', 'zp', 'حسب مشروع الري', '#6A1B9A'], ['sector', 'zs', 'حسب المقاطعة (الطبقة المربوطة)', '#AD1457']]
+    .filter(([kind]) => (meta.zones || {})[kind]);
+  if (!kinds.length) return '';
+  const L = fields.filter(f => passes(f, {view: true, anyZone: true}));
+  const C = oncePerContract(contracts.filter(c => passesContract(c, {view: true})));
+  return `<div class="thirds">` + kinds.map(([kind, key, title, colour]) => {
+    const items = meta.zones[kind].map(name => {
+      const mine = L.filter(f => f.p[key] === name), of = C.filter(c => c.p[key] === name);
+      const note = meta.has_contracts && of.length ? ` <small>(عقود مزروعة ${fmt(of.filter(c => c.p.st === 'planted').length)} / ${fmt(of.length)})</small>` : '';
+      return [esc(name) + note, areaOf(mine), mine.filter(f => isField(f.p)).length, colour, esc(name)];
+    }).sort((a, b) => b[1] - a[1]);
+    return `<div class="box"><h3>${title}</h3>${bars(items, 'f-' + key)}<p class="note">القطعة تنحسب كاملة على ${kind === 'project' ? 'المشروع' : 'المقاطعة'} اللي مركزها داخله.</p></div>`;
+  }).join('') + '</div>';
+}
+
 /* The standard size a pivot is closest to (dunum); none when it is far from all of them. */
 function sizeClass(d) {
   const s = lists.pivot_sizes;
@@ -184,6 +201,8 @@ function renderStats() {
     .filter(x => x[2]);
   const kinds = lists.crops.filter(c => entered.some(f => cropKey(f.p) === 'ANN:' + c)).length;
   const state = s => C.filter(c => c.p.st === s).length;
+  const early = isEarly($('#season').value), up = early ? 'emerged' : 'planted';          // early emergence has its own words
+  const grown = early ? 'خضرة جديدة' : 'المزروع';
   const kpi = (icon, v, label, sub) => `<div class="box k"><svg class="i"><use href="#i-${icon}"/></svg><div><b><bdi dir="ltr">${v}</bdi></b><span>${label}</span>${sub ? `<small>${sub}</small>` : ''}</div></div>`;
   const irr = Object.entries(lists.irrigation).map(([key, t]) => [t, key, IRRC[key]]).map(([t, key, c]) => {
     const l = planted.filter(f => irrOf(f.p) === key);
@@ -197,7 +216,7 @@ function renderStats() {
     const l = everywhere.filter(f => f.p.n === place.nahia), c = Call.filter(x => x.p.n === place.nahia);
     return `<tr data-nahia="${esc(place.nahia)}" class="${$('#f-nahia').value === place.nahia ? 'sel' : ''}"><td>${esc(place.nahia_ar)}</td><td>${esc(place.qadaa_ar)}</td>
       <td>${fmt(areaOf(l))}</td><td class="contracts-only">${fmt(areaOf(l.filter(f => !f.p.in)))}</td><td class="contracts-only">${fmt(pivotsOutside(l))}</td>
-      <td class="contracts-only"><bdi>${fmt(c.filter(x => x.p.st === 'planted').length)} / ${fmt(c.length)}</bdi></td><td>${fmt(l.filter(f => isField(f.p) && certOf(f.p) === 'review').length)}</td></tr>`;
+      <td class="contracts-only"><bdi>${fmt(c.filter(x => x.p.st === up).length)} / ${fmt(c.length)}</bdi></td><td>${fmt(l.filter(f => isField(f.p) && certOf(f.p) === 'review').length)}</td></tr>`;
   }).join('');
   const dates = seasonRuns().map(r => [r.image_start, r.image_end]).flat().sort();
   const s = filterState(), fieldFilters = s.irr || s.k || s.cert || s.crop || s.in === 'in';
@@ -205,32 +224,34 @@ function renderStats() {
   const scroll = page.scrollTop;
   const noTaps = s.in === 'out' || s.in === 'mostly';                 // no contract is shown then
   page.innerHTML = `<div class="grid">
-    <div class="full row rbtn"><button type="button" class="on" data-act="report">🖨️ تقرير الموسم</button><span class="note">صفحتين للطباعة، للقضاء أو الناحية أو المقاطعة المختارة</span></div>
+    ${early ? '' : '<div class="full row rbtn"><button type="button" class="on" data-act="report">🖨️ تقرير الموسم</button><span class="note">صفحتين للطباعة، للقضاء أو الناحية أو المقاطعة المختارة</span></div>'}
     <div class="kpis">
-      ${kpi('leaf', fmt(total), 'دونم مزروع', `<bdi>${fmt(planted.length)}</bdi> حقل (1 هكتار فأكثر)`)}
-      ${!meta.has_contracts ? '' : kpi('out', fmt(outside), 'دونم خارج العقود', `محاور ومرشات برا العقود: <bdi>${fmt(pivotsOutside(L))}</bdi>`
+      ${kpi('leaf', fmt(total), early ? 'دونم خضرة جديدة' : 'دونم مزروع', `<bdi>${fmt(planted.length)}</bdi> حقل (1 هكتار فأكثر)`)}
+      ${!meta.has_contracts ? '' : kpi('out', fmt(outside), early ? 'دونم خضرة جديدة خارج العقود' : 'دونم خارج العقود', `محاور ومرشات برا العقود: <bdi>${fmt(pivotsOutside(L))}</bdi>`
         + (edges >= 1 ? `<br>منها <bdi>${fmt(edges)}</bdi> دونم أطراف حقول أغلبها داخل عقد` : ''))}
-      ${!meta.has_contracts ? '' : kpi('doc', noTaps ? '—' : `${fmt(state('planted'))} / ${fmt(C.length)}`, 'عقود مزروعة من الكل')}
+      ${!meta.has_contracts ? '' : kpi('doc', noTaps ? '—' : `${fmt(state(up))} / ${fmt(C.length)}`, early ? 'عقود طلعت بيها خضرة من الكل' : 'عقود مزروعة من الكل')}
       ${kpi('search', fmt(review), 'حقل يحتاج مراجعة', done ? `<bdi>${fmt(done)}</bdi> تمت مراجعته` : '')}
     </div>
     ${statsMap(everywhere)}
     ${seasonBox()}
+    ${meta.has_contracts ? pathBox(C) : ''}
     <div class="thirds">
       <div class="box contracts-only"><h3>داخل العقود وخارجها (دونم)</h3>${stacked([['داخل العقود', inContracts, '#008F75'], ['خارج العقود', outside, '#E65100']])}
-        <h3 class="next">العقود حسب الحالة (عدد)</h3>${stacked(Object.entries(STATE).map(([k, v]) => [v[0], state(k), v[1]]))}
+        <h3 class="next">العقود حسب الحالة (عدد)</h3>${stacked(Object.entries(STATE).filter(([k]) => ['emerged', 'not_yet', 'green_before'].includes(k) === early).map(([k, v]) => [v[0], state(k), v[1]]))}
         ${fieldFilters ? '<p class="note">أرقام العقود تتأثر بالمكان والمقاطعة وحالة العقد بس.</p>' : ''}</div>
       <div class="box"><h3>حسب المحصول أو الصنف</h3>${crops.length ? bars(crops, 'f-crop') : `<p class="note">${corrected ? 'ما مصنّف أي حقل بعد. التصنيف من الخارطة بوضع «شغل».' : 'التصنيف اليدوي مطفي بهذا العرض.'}</p>`}
         ${crops.length ? `<p class="note">عدد المحاصيل: <bdi>${fmt(kinds)}</bdi>. من <bdi>${fmt(entered.length)}</bdi> حقل مصنّف يدوياً من <bdi>${fmt(planted.length)}</bdi>. مو عينة عشوائية.</p>` : ''}</div>
       <div class="box"><h3>حسب نوع الري</h3>${bars(irr, 'f-irr')}<p class="note">المحوري ينكشف من الشكل. الباقي من الإدخال.</p></div>
     </div>
+    ${zoneBoxes()}
     <details class="details" ${STATS.details ? 'open' : ''}><summary>تفاصيل أكثر: أحجام المحاور، البعد عن الفرات، جدول النواحي</summary><div class="grid">
       <div class="box half"><h3>المحاور حسب الحجم</h3>${pivotSizes(L).length ? bars(pivotSizes(L), null, 'محور') : '<p class="note">ما أكو محاور بهذا الاختيار.</p>'}
         <p class="note">الحجم القياسي الأقرب لمساحة الخضرة بالمحور، فهو تقريبي. المحور المرسوم ياخذ الحجم اللي اخترته، ومساحته هنا الخضرة اللي داخله.</p></div>
       <div class="box half"><h3>البعد عن الفرات</h3>${bars(far)}<p class="note">البعد عن النهر قرينة بس، ما يثبت مصدر المي.</p>
         <h3 class="next">تقدم المراجعة (حقول)</h3>${stacked([['مراجَع', done, '#008F75'], ['باقي للمراجعة', review, '#B0BEC5']])}
         <h3 class="next">الأرقام</h3><span class="seg"><button data-corr="1" class="${corrected ? 'on' : ''}">بعد التصحيح</button><button data-corr="" class="${corrected ? '' : 'on'}">الآلية الأصلية</button></span></div>
-      <div class="box full"><h3>حسب الناحية</h3><div class="wide"><table><thead><tr><th>الناحية</th><th>القضاء</th><th>المزروع (دونم)</th><th class="contracts-only">خارج العقود (دونم)</th>
-        <th class="contracts-only">محاور ومرشات خارج العقود</th><th class="contracts-only">عقود مزروعة</th><th>تحتاج مراجعة</th></tr></thead><tbody>${rows}</tbody></table></div></div>
+      <div class="box full"><h3>حسب الناحية</h3><div class="wide"><table><thead><tr><th>الناحية</th><th>القضاء</th><th>${grown} (دونم)</th><th class="contracts-only">خارج العقود (دونم)</th>
+        <th class="contracts-only">محاور ومرشات خارج العقود</th><th class="contracts-only">${early ? 'عقود طلعت بيها خضرة' : 'عقود مزروعة'}</th><th>تحتاج مراجعة</th></tr></thead><tbody>${rows}</tbody></table></div></div>
     </div></details>
     <p class="note full">تاريخ الصور: <bdi>${esc(dates[0])}</bdi> إلى <bdi>${esc(dates[dates.length - 1])}</bdi> (يختلف حسب المنطقة). تاريخ واحد بالذروة ما يفصل البساتين والنبت الطبيعي عن المحاصيل.
       «خارج العقود» يعني خارج طبقة العقود المتوفرة، وممكن تكون الطبقة ناقصة.</p>
@@ -256,6 +277,8 @@ function statsClick(e) {
     if (mode !== 'sea') { mode = 'sea'; hidden.clear(); legend(); render(); }
     return;
   }
+  const path = t.closest('[data-path]');
+  if (path) { REG.path = path.dataset.path; $('#reg').innerHTML = ''; return showPage('reg'); }
   const fold = t.closest('summary');
   if (fold) { STATS.details = !fold.parentElement.open; return; }       // kept when the page is drawn again
   const bar = t.closest('[data-set]'), row = t.closest('[data-nahia]'), region = t.closest('[data-r]');

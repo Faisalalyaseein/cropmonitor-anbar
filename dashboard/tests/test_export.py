@@ -60,7 +60,9 @@ def test_what_people_entered_is_in_the_file(ready, tmp_path):
     assert (fields.map_class[false], fields.planted[false], fields.entered_by[false]) == ("كشف خاطئ", 0, "tester")
     contracts = read(out, "contracts").set_index("contract_uid")
     assert contracts.holder_name["b"] == "اسم أدخله المستخدم" and contracts.is_sample["b"] == 0
-    assert contracts.is_sample["a"] == 1 and "(تجريبي)" in contracts.holder_name["a"]     # the rest stay flagged
+    assert contracts.is_sample["a"] == 0 and not str(contracts.holder_name["a"] or "").strip()   # nothing is invented
+    seasons = read(out, "contract_seasons")
+    assert seasons[seasons.contract_uid == "b"].holder_name.iloc[0] == "اسم أدخله المستخدم"   # the name travels with the result
 
 
 def test_each_season_has_the_figure_after_the_edits_next_to_the_automatic_one(ready, tmp_path):

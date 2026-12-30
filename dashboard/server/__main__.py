@@ -33,7 +33,7 @@ def main():
         edits = Edits(path, cfg["crops"], data.pieces, data.contract_ids)
         copy = edits.backup(os.path.join(os.path.dirname(os.path.abspath(path)), "backups"))
         login = bool(cfg.get("login", False))
-        server = Server(data, port, accounts, edits, login=login)
+        server = Server(data, port, accounts, edits, login=login, config_path=os.path.abspath(a.config))
     except FileNotFoundError as e:
         sys.exit(str(e))
     except OSError as e:

@@ -10,7 +10,8 @@ const dunum = ha => ha * 4;                       // the engine's unit: 1 ha = 4
 const CLASSES = {1: 'محور مؤكد', 2: 'محور محتمل', 3: 'خضرة أخرى', 10: 'طحالب على الماء', 11: 'خضرة حضرية', 12: 'رسم يدوي'};
 const REASONS = {pivot_probable: 'محور محتمل', near_water: 'قريب من الماء', reed: 'قصب وبردي محتمل', wetland: 'أرض رطبة',
   wadi: 'مسار وادي', evergreen: 'دائم الخضرة', outside: 'خارج العقود', allyear: 'أخضر شتاء وصيف'};
-const STATE = {planted: ['مزروع', '#00695C'], partial: ['جزئياً', '#FF8F00'], not_planted: ['غير مزروع', '#D50000']};
+const STATE = {planted: ['مزروع', '#00695C'], partial: ['جزئياً', '#FF8F00'], not_planted: ['غير مزروع', '#D50000'],
+  emerged: ['طلعت بيه خضرة', '#00695C'], not_yet: ['ما بيّن بعد', '#546E7A'], green_before: ['خضرا من قبل', '#FF8F00']};
 const stateOf = st => STATE[st] || ['غير محلل', '#78909C'];      // a contract added where no run has looked yet
 const MODES = {
   pat: {name: 'لوّن حسب النمط', cats: [['pivot', 'محور', '#1565C0'], ['probable', 'محور محتمل', '#D55E00'],
@@ -41,12 +42,15 @@ const seasonRuns = () => meta.runs.filter(r => inSeason(r.run));
 const period = () => $('#year').value + '|' + $('#season').value;
 const placesNow = () => meta.places.filter(p => p.periods.includes(period()));    // analysed in the chosen season
 const filterState = () => ({crop: $('#f-crop').value, sec: $('#f-sec').value, in: $('#f-in').value, st: $('#f-st').value, irr: $('#f-irr').value,
-  k: $('#f-k').value, sea: $('#f-sea').value, cert: $('#f-c').value, view: $('#f-view').checked});
+  k: $('#f-k').value, sea: $('#f-sea').value, zp: $('#f-zp').value, zs: $('#f-zs').value, cert: $('#f-c').value, view: $('#f-view').checked});
 const sectionKey = p => `${p.n}|${p.sec || ''}|${p.secn || ''}`;
 const inSection = p => !$('#f-sec').value || (p.in !== 0 && sectionKey(p) === $('#f-sec').value);
 /* The filters above both pages. `anyPlace` leaves out the place filters (to compare places), `view` applies "what the map shows". */
-function passes(f, {anyPlace = false, view = false, season, anySeason = false} = {}) {
+/* «zp» and «zs»: the irrigation project and the sector of the layers a person linked. */
+const inZones = p => (!$('#f-zp').value || p.zp === $('#f-zp').value) && (!$('#f-zs').value || p.zs === $('#f-zs').value);
+function passes(f, {anyPlace = false, view = false, season, anySeason = false, anyZone = false} = {}) {
   const p = f.p, s = filterState();
+  if (!anyZone && !inZones(p)) return false;
   if (!anySeason && !passesSeason(p, s.sea)) return false;
   if (!inSeason(p.run, season) || (!anyPlace && !(inPlace(p.n) && inSection(p)))) return false;
   if ((s.in === 'in' && !p.in) || (s.in === 'out' && p.in) || (s.in === 'mostly' && (p.in || p.pin >= 50))) return false;
@@ -57,7 +61,7 @@ function passes(f, {anyPlace = false, view = false, season, anySeason = false} =
 function passesContract(c, {anyPlace = false, view = false} = {}) {
   const p = c.p, s = filterState();
   if (String(p.y) !== $('#year').value || p.s !== $('#season').value) return false;
-  if (!anyPlace && !(inPlace(p.n) && inSection(p))) return false;
+  if (!inZones(p) || (!anyPlace && !(inPlace(p.n) && inSection(p)))) return false;
   if (s.in === 'out' || s.in === 'mostly' || (s.st && p.st !== s.st)) return false;
   return !(view && s.view && lastView && !lastView.intersects(c.bounds));
 }
@@ -119,10 +123,10 @@ function render() {
   for (const f of shownF) { f.layer.setStyle(fieldStyle(f)); shapes.addLayer(f.layer); }
   for (const c of shownC) { c.layer.setStyle(contractStyle(c)); shapes.addLayer(c.layer); }
   for (const x of held) { x.layer.setStyle(x.isContract ? contractStyle(x) : fieldStyle(x)); shapes.addLayer(x.layer); }
-  for (const key of ['admin', 'river']) { const g = extra[key]; if (on(key)) { g.addTo(map); if (g.eachLayer) g.eachLayer(l => l.bringToFront && l.bringToFront()); } else g.remove(); }
+  for (const key of ['admin', 'river', 'zp', 'zs']) { const g = extra[key]; if (!g) continue; if (on(key)) { g.addTo(map); if (g.eachLayer) g.eachLayer(l => l.bringToFront && l.bringToFront()); } else g.remove(); }
   const count = shownF.filter(f => isField(f.p)), ha = shownF.reduce((s, f) => s + (isCrop(f.p) ? f.p.ha : 0), 0);
   $('#count').textContent = seasonRuns().length
-    ? `المعروض: ${fmt(count.length)} حقل (1 هكتار فأكثر)، مساحة مزروعة ${fmt(dunum(ha))} دونم`
+    ? `المعروض: ${fmt(count.length)} حقل (1 هكتار فأكثر)، ${isEarly($('#season').value) ? 'خضرة جديدة' : 'مساحة مزروعة'} ${fmt(dunum(ha))} دونم`
     : 'ما أكو نتائج لهاي السنة وهذا الموسم';
   if (!$('#mtable').hidden) table();
   editLabels();
@@ -132,16 +136,20 @@ function legend() {
   $('#legend').innerHTML = `<select id="colorby" aria-label="طريقة التلوين">${Object.entries(MODES).map(([k, m]) => `<option value="${k}" ${k === mode ? 'selected' : ''}>${m.name}</option>`).join('')}</select>`
     + MODES[mode].cats.map(c => `<label><input type="checkbox" data-cat="${c[0]}" ${hidden.has(c[0]) ? '' : 'checked'}><i class="dot" style="background:${c[2]}"></i>${c[1]}</label>`).join('')
     + `<div style="margin-top:4px"><button data-allcat="hide">إخفاء الكل</button> <button data-allcat="show">إظهار الكل</button></div>
-       <div class="ct">إطار العقد: <span style="color:#4DB6AC">مزروع</span> · <span style="color:#FFCA28">جزئياً</span> · <span style="color:#FF8A80">غير مزروع</span><br>خط متقطع أسود: يحتاج مراجعة</div>`;
+       <div class="ct">إطار العقد: ${isEarly($('#season').value) ? '<span style="color:#4DB6AC">طلعت خضرة</span> · <span style="color:#B0BEC5">ما بيّن بعد</span> · <span style="color:#FFCA28">خضرا من قبل</span>' : '<span style="color:#4DB6AC">مزروع</span> · <span style="color:#FFCA28">جزئياً</span> · <span style="color:#FF8A80">غير مزروع</span>'}<br>خط متقطع أسود: يحتاج مراجعة</div>`;
 }
 
 /* ---------- rows the card uses (label.js) ---------- */
 function sectorText(p) { return p.sec || p.secn ? `${esc(p.sec || 'بلا رقم')} ${esc(p.secn || '')}` : 'غير مسجلة'; }
+/* The official id, the zones of the linked layers and the person's own fields, as lines of a card. Only what has a value. */
+const ownFields = p => [...(p.oid ? [['المعرّف الرسمي', p.oid]] : []), ...(p.zp ? [['مشروع الري', p.zp]] : []),
+  ...(p.zs ? [['المقاطعة (طبقة)', p.zs]] : []), ...(meta.extra || []).filter(e => p[e.key]).map(e => [e.label, p[e.key]])];
+const ownRows = p => ownFields(p).map(([t, v]) => `<dt>${esc(t)}</dt><dd><bdi>${esc(v)}</bdi></dd>`).join('');
 function contractRows(c) {
   if (!c) return '';
   const p = c.p;
   return `<dt>القطعة</dt><dd>${esc(tidy(p.par))}</dd><dt>صاحب العقد</dt><dd>${esc(p.holder) || 'غير مسجل'}</dd>${p.number ? `<dt>رقم العقد</dt><dd><bdi>${esc(p.number)}</bdi></dd>` : ''}${p.file ? `<dt>رقم الإضبارة</dt><dd><bdi>${esc(p.file)}</bdi></dd>` : ''}${p.ifraz ? `<dt>الإفراز</dt><dd><bdi>${esc(p.ifraz)}</bdi></dd>` : ''}${p.farmer ? `<dt>رقم المزارع</dt><dd><bdi>${esc(p.farmer)}</bdi></dd>` : ''}
-    <dt>حالة العقد</dt><dd><i class="dot" style="background:${stateOf(p.st)[1]}"></i> ${stateOf(p.st)[0]}، <bdi>${p.pct}%</bdi> مزروع</dd>`;
+    ${ownRows(p)}<dt>حالة العقد</dt><dd><i class="dot" style="background:${stateOf(p.st)[1]}"></i> ${stateOf(p.st)[0]}، <bdi>${p.pct}%</bdi> ${grownWord(p.s)}</dd>`;
 }
 /* ---------- which shape is under a point ---------- */
 function inRing(ring, x, y) {
@@ -183,6 +191,10 @@ function zoomAll() {
     ? places.reduce((b, p) => b.extend(p.bounds), L.latLngBounds(places[0].bounds)) : meta.bounds);
 }
 function title() {                              // the name follows the chosen year and season; the dates are those of the images
+  $('#odd').hidden = !oddPeriod($('#season').value);
+  $('#odd').textContent = isEarly($('#season').value)
+    ? 'أولي: خضرة جديدة طلعت بعد تشرين الثاني، لموسم السنة الجاية. ما تگول شنو المحصول، و«ما بيّن بعد» مو معناها ما انزرع. ما متحققة ميدانياً.'
+    : 'تحليل بتواريخ غير الموسم: العتبات مضبوطة لنيسان، فأرقامه للمقارنة مو حصر للمزروع';
   const t = `الواقع الزراعي في الأنبار، ${$('#season').selectedOptions[0].text} ${$('#year').value}`;
   $('#title').textContent = t; document.title = t;
   const dates = seasonRuns().flatMap(r => [r.image_start, r.image_end]).sort();
@@ -192,9 +204,11 @@ function title() {                              // the name follows the chosen y
 
 /* The years offered are those that have results; a season without results for the chosen year cannot be picked. */
 function periodChoices() {
-  const have = new Set(meta.runs.map(r => r.year + '|' + r.season));
-  for (const o of $('#season').options) o.disabled = !have.has($('#year').value + '|' + o.value);
-  if ($('#season').selectedOptions[0].disabled) $('#season').value = [...$('#season').options].find(o => !o.disabled).value;
+  const kept = $('#season').value;
+  const have = [...new Set(meta.runs.filter(r => String(r.year) === $('#year').value).map(r => r.season))]
+    .sort((a, b) => periodMonth(a) - periodMonth(b));
+  $('#season').innerHTML = have.map(s => `<option value="${s}">${periodName(s)}</option>`).join('');
+  $('#season').value = have.includes(kept) ? kept : have[0];
 }
 
 function sectionOptions() {
@@ -212,7 +226,7 @@ function sectionOptions() {
 
 /* ---------- pages ---------- */
 /* The filters that sit behind «فلاتر أكثر»; a chosen one shows as a chip while they are folded away. */
-const MORE_FILTERS = ['#f-sec', '#f-st', '#f-irr', '#f-k', '#f-sea', '#f-c'];
+const MORE_FILTERS = ['#f-sec', '#f-zp', '#f-zs', '#f-st', '#f-irr', '#f-k', '#f-sea', '#f-c'];
 function filterChips() {
   const open = $('#filters').classList.contains('open');
   const set = MORE_FILTERS.filter(id => $(id).value);
@@ -231,6 +245,7 @@ function setMode(work) {
   $('#multi').hidden = $('#undo').hidden = $('#shape').hidden = !isAdmin();
   $('#add-contract').hidden = !isAdmin() || !meta.has_contracts;
   $('#handover').hidden = !isAdmin();
+  $('#colbtn').hidden = !isAdmin() || !meta.has_contracts;
   $('#visit-btn').hidden = !isAdmin();
   if (!isAdmin()) { handToggle(false); visitToggle(false); }
   if (!isAdmin() && NC.open === 'add') ncPanel('add');
@@ -295,7 +310,7 @@ async function start() {
   me = (await get('me')).user;
   if (!me) return location.reload();
   userMenu(); usersEvents();
-  const [m, f, c, nahiyas, qadaas, river, entered] = await Promise.all(['meta', 'fields', 'contracts', 'nahiyas', 'qadaas', 'river', 'labels'].map(get));
+  const [m, f, c, nahiyas, qadaas, river, entered, zones] = await Promise.all(['meta', 'fields', 'contracts', 'nahiyas', 'qadaas', 'river', 'labels', 'zones'].map(get));
   meta = m; geo = {nahiyas, qadaas}; lists = entered.lists;
   MODES.irr.cats = Object.entries(lists.irrigation).map(([k, t]) => [k, t, IRRC[k]]);
   MODES.crop.cats = [...lists.crops.map((c, i) => ['ANN:' + c, c, CROPC[i % 5]]), ['notcrop', 'مو محصول موسمي', '#8D6E63'], ['none', 'غير مصنّف', '#9E9E9E']];
@@ -333,13 +348,24 @@ async function start() {
   };
   extra.admin = outlines();
   extra.river = L.geoJSON(river, {interactive: false, renderer: extra.renderer, style: {color: '#1e78b4', weight: 3}});
+  for (const [key, kind, colour, all] of [['zp', 'project', '#6A1B9A', 'كل المشاريع'], ['zs', 'sector', '#AD1457', 'كل المقاطعات']]) {
+    const names = (meta.zones || {})[kind];
+    if (!names) continue;                             // no layer of this kind was linked
+    options($('#f-' + key), names.map(n => [n, n]), all);
+    $('#f-' + key).closest('label').hidden = false;
+    $(`[data-l=${key}]`).closest('label').hidden = false;
+    extra[key] = L.geoJSON(zones, {filter: x => x.properties.kind === kind, interactive: false, renderer: extra.renderer,
+      style: {color: colour, weight: 2, dashArray: '2 6', fill: false},
+      onEachFeature: (x, l) => l.bindTooltip(esc(x.properties.name), {permanent: true, direction: 'center', className: 'nlabel'})});
+  }
 
-  const latest = meta.runs.reduce((a, b) => b.image_end > a.image_end ? b : a);     // open on the newest images
+  const seasons = meta.runs.filter(r => !oddPeriod(r.season));
+  const latest = (seasons.length ? seasons : meta.runs).reduce((a, b) => b.image_end > a.image_end ? b : a);     // open on the newest season
   $('#year').innerHTML = [...new Set(meta.runs.map(r => r.year))].sort((a, b) => b - a).map(y => `<option>${y}</option>`).join('');
-  $('#year').value = latest.year; $('#season').value = latest.season; periodChoices();
+  $('#year').value = latest.year; periodChoices(); $('#season').value = latest.season;
   options($('#f-qadaa'), [...new Map(meta.places.map(p => [p.qadaa, p.qadaa_ar]))], 'كل الأقضية');
   nahiaOptions(); sectionOptions();
-  $('#sample').hidden = !meta.sample_names && meta.has_contracts;
+  $('#sample').hidden = meta.has_contracts;
   if (!meta.has_contracts) {                        // nothing about contracts is known: say so and take those controls away
     document.body.classList.add('nocontracts');
     $('#sample').textContent = 'ماكو ملف عقود: داخل العقود وخارجها وحالتها ما محسوبة. أضفه من QGIS: زر «ملف العقود»';
@@ -386,7 +412,7 @@ async function start() {
   });
   labelEvents(); drawEvents(); areaEvents();
   const periodChanged = () => {
-    periodChoices(); title(); sectionOptions(); closeCard(); if (tool) setTool('');
+    periodChoices(); title(); legend(); sectionOptions(); closeCard(); if (tool) setTool('');
     Object.values(pictures).forEach(l => l.redraw()); imageDates();
     const shown = map.hasLayer(extra.admin); extra.admin.remove(); extra.admin = outlines(); if (shown) extra.admin.addTo(map);
     refresh();
@@ -394,7 +420,7 @@ async function start() {
   for (const id of ['#year', '#season']) $(id).addEventListener('change', periodChanged);
   $('#f-qadaa').addEventListener('change', () => { nahiaOptions(); placeChanged(); });
   $('#f-nahia').addEventListener('change', placeChanged);
-  for (const id of ['#f-sec', '#f-in', '#f-st', '#f-irr', '#f-k', '#f-sea', '#f-c', '#f-crop', '#f-view']) $(id).addEventListener('change', () => { closeCard(); refresh(); });
+  for (const id of ['#f-sec', '#f-in', '#f-st', '#f-irr', '#f-k', '#f-sea', '#f-c', '#f-crop', '#f-view', '#f-zp', '#f-zs']) $(id).addEventListener('change', () => { closeCard(); refresh(); });
   $('#more').onclick = () => {
     const open = $('#filters').classList.toggle('open');
     $('#more').classList.toggle('on', open); $('#more').setAttribute('aria-expanded', open);
@@ -408,14 +434,14 @@ async function start() {
   $$('[data-mode]').forEach(b => b.addEventListener('click', () => setMode(b.dataset.mode === 'work')));
   $('#preset').onclick = () => { $('#f-in').value = 'mostly'; $('#f-irr').value = 'spray'; closeCard(); refresh(); };
   $('#clear').onclick = () => {
-    for (const id of ['#f-qadaa', '#f-in', '#f-st', '#f-irr', '#f-k', '#f-sea', '#f-c', '#f-crop']) $(id).value = '';
+    for (const id of ['#f-qadaa', '#f-in', '#f-st', '#f-irr', '#f-k', '#f-sea', '#f-c', '#f-crop', '#f-zp', '#f-zs']) $(id).value = '';
     $('#f-view').checked = false; nahiaOptions(); placeChanged();
   };
   $('#nav-stats').onclick = () => showPage('stats');
   $('#nav-map').onclick = () => showPage('map');
   $('#nav-reg').onclick = () => showPage('reg');
   $('#nav-reg').hidden = !meta.has_contracts;
-  registerEvents(); sheetEvents(); newContractEvents(); handEvents(); visitEvents();
+  registerEvents(); sheetEvents(); newContractEvents(); handEvents(); visitEvents(); columnsEvents();
   if (location.hash.startsWith("#map=") && meta.has_contracts) {       // a link straight to one contract's map
     showPage("reg"); openSheet(decodeURIComponent(location.hash.slice(5)));
   }

@@ -9,11 +9,12 @@ import gzip
 import json
 import os
 import re
+import threading
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import handover, visits
+from . import columns, handover, visits
 from .accounts import RANK, Refused
 from .edits import EVENTS
 from .shapes import Shapes, follow
@@ -21,7 +22,7 @@ from .shapes import Shapes, follow
 WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".png": "image/png", ".ttf": "font/ttf", ".svg": "image/svg+xml"}
-TILE = re.compile(r"^/tiles/(ndvi|tc)/(\d{4})/(winter|summer)/(\d{1,2})/(\d{1,7})/(\d{1,7})\.png$")
+TILE = re.compile(r"^/tiles/(ndvi|tc)/(\d{4})/(winter|summer|[me]\d\d)/(\d{1,2})/(\d{1,7})/(\d{1,7})\.png$")
 POLICY = ("default-src 'self'; img-src 'self' data: https://server.arcgisonline.com https://tile.openstreetmap.org; "
           "connect-src 'self' https://nominatim.openstreetmap.org; "      # the search by place name
           "style-src 'self' 'unsafe-inline'; frame-ancestors 'self'")
@@ -147,6 +148,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
             return
+        if name == "columns":
+            if not self._refuse_data(user, "admin"):
+                try:
+                    self._json(HTTPStatus.OK, columns.describe(self.server))
+                except Refused as e:
+                    self._json(HTTPStatus.BAD_REQUEST, {"error": str(e)})
+            return
+        if name == "columns/status":
+            if not self._refuse_data(user):
+                self._json(HTTPStatus.OK, self.server.building)
+            return
         if name == "labels":
             if not self._refuse_data(user):
                 edits = self.server.edits
@@ -210,7 +222,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.split("?")[0] == "/api/visit/import":
             return self._take_visits()
         length = self.headers.get("Content-Length") or "0"
-        limit = MAX_LABEL_BODY if self.path in ("/api/labels", "/api/shape", "/api/contract", "/api/visit/export") else MAX_BODY
+        limit = MAX_LABEL_BODY if self.path in ("/api/labels", "/api/shape", "/api/contract", "/api/visit/export", "/api/columns") else MAX_BODY
         if not length.isdigit() or int(length) > limit:
             return self._send(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, b"too large")
         raw = self.rfile.read(int(length))
@@ -259,6 +271,13 @@ class Handler(BaseHTTPRequestHandler):
                     raise Refused("طلب غير صحيح")
                 accounts.update(user, body["id"], role=role, active=active, password=password)
             return self._json(HTTPStatus.OK, accounts.users())
+        if self.server.building["running"] and path not in ("/api/coords", "/api/fit"):
+            raise Refused("البيانات دتتجهز من جديد، انتظر دقيقة وحدّث الصفحة")
+        if path == "/api/columns":
+            if self._refuse_data(user, "admin"):
+                return
+            columns.save(self.server, body.get("map"), user["username"])
+            return self._json(HTTPStatus.OK, self.server.building)
         if path == "/api/coords":                             # nothing is saved: anyone who may look may search
             if self._refuse_data(user):
                 return
@@ -338,7 +357,9 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False       # on Windows, reuse would let a second copy take the same port silently
 
-    def __init__(self, data, port, accounts, edits, login=True):
+    def __init__(self, data, port, accounts, edits, login=True, config_path=""):
+        self.config_path = config_path                        # where a change of the column mapping is saved
+        self.building, self.building_lock = {"running": False, "error": ""}, threading.Lock()
         self.data = data
         self.login = login                # off only while the server listens on this computer alone (see __init__ below)
         self.local_user = local_user()
@@ -347,3 +368,8 @@ class Server(ThreadingHTTPServer):
         self.shapes = Shapes(data, edits, data.pivot_sizes, data.manifest["min_field_ha"])
         self.packed = {name: gzip.compress(body, 5) for name, body in data.json.items()}
         super().__init__(("127.0.0.1", port), Handler)
+
+    def use(self, data, edits, shapes):
+        """The data was prepared again: serve it from now on."""
+        packed = {name: gzip.compress(body, 5) for name, body in data.json.items()}
+        self.data, self.packed, self.edits, self.shapes = data, packed, edits, shapes

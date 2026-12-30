@@ -25,7 +25,7 @@ FIELD_COLUMNS = {"id": "uid", "k": "class_code", "in": "inside", "f": "is_field"
                  "irr": "irr_auto", "ha": "area_ha", "n": "nahia", "q": "qadaa", "sec": "sector_no", "secn": "sector_name",
                  "par": "parcel_no", "d": "dist_river_m", "run": "run", "cu": "contract_uid", "st": "status",
                  "g": "parent_id", "pin": "parent_inside_pct", "sp": "season_pattern", "pm": "permanent",
-                 "nw": "ndvi_winter", "ns": "ndvi_summer", "nj": "ndvi_jan"}
+                 "nw": "ndvi_winter", "ns": "ndvi_summer", "nj": "ndvi_jan", "zp": "zone_project", "zs": "zone_sector"}
 
 
 # Sentinel-2's ready-made true colour hits the top of red and green over bright desert, which shows as a flat yellow.
@@ -56,6 +56,9 @@ def features(frame, columns, decimals=2, simplify=SIMPLIFY_M):
     """GeoJSON bytes. `columns` = {name in the page: name in the table}. Coordinates in lon/lat, 5 decimals (about 1 m)."""
     geoms = frame.geometry.simplify(simplify, preserve_topology=True).to_crs(4326).values
     geoms = shapely.transform(geoms, lambda xy: np.round(xy, 5))
+    for column in columns.values():                  # data prepared before, or a row added by hand, may lack one
+        if column not in frame.columns:
+            frame = frame.assign(**{column: None})
     table = frame[list(columns.values())]
     rows = json.loads(table.to_json(orient="values", force_ascii=False, double_precision=decimals))
     keys = list(columns)
@@ -87,7 +90,7 @@ class Data:
             columns = ("contract_uid", "status", "cultivated_pct", "area_in_run_ha", "cultivated_ha", "run_area", "year",
                        "season", "nahia", "holder_name", "is_sample", "parcel_no", "sector_no", "sector_name", "declared_dunum",
                        "contract_no", "farmer_no", "division", "contract_type",
-                       "file_no", "ifraz")
+                       "file_no", "ifraz", "mother_name")
             contracts = gpd.GeoDataFrame({c: pd.Series(dtype=object) for c in columns}, geometry=[], crs=32638)
         nahiyas = gpd.read_file(cfg["admin"], layer="nahiya_adm3")
         qadaas = gpd.read_file(cfg["admin"], layer="qadaa_adm2")
@@ -95,8 +98,9 @@ class Data:
         for column in ("season_pattern", "permanent", "ndvi_winter", "ndvi_summer", "ndvi_jan"):     # older data
             if column not in fields:
                 fields[column] = None
-        if "seen_pct" not in contracts:
-            contracts["seen_pct"] = None
+        for column in ("seen_pct", "ndvi_med", "savi_med", "season_path", "path_missing"):
+            if column not in contracts:
+                contracts[column] = None
         if self.manifest["contracts_file"]:
             fields = self._with_contract_status(fields, contracts)
         else:
@@ -116,15 +120,29 @@ class Data:
                 if os.path.isfile(tif):
                     with rasterio.open(tif) as src:
                         self.images.setdefault((kind, run["year"], run["season"]), []).append((tif, tuple(src.bounds)))
-        for column in ("contract_no", "farmer_no", "division", "contract_type", "file_no", "ifraz"):     # older data
+        self.zone_layers = {}                                        # outlines and names of the linked zone layers
+        outlines = os.path.join(self.dir, "zones.gpkg")
+        if os.path.isfile(outlines):
+            Z = gpd.read_file(outlines).to_crs(32638)
+            self.zone_layers = {kind: part.reset_index(drop=True) for kind, part in Z.groupby("kind")}
+        self.extra = self.manifest.get("contract_extra") or []
+        for column in ("zone_project", "zone_project_id", "zone_sector", "zone_sector_id"):
+            for frame in (fields, contracts):
+                if column not in frame:
+                    frame[column] = ""
+        for column in ("contract_no", "farmer_no", "division", "contract_type", "file_no", "ifraz", "mother_name", "official_id",
+                       *[e["key"] for e in self.extra]):     # older data
             if column not in contracts:
                 contracts[column] = ""
+        Z_all = gpd.GeoDataFrame(pd.concat(list(self.zone_layers.values()), ignore_index=True), crs=32638) if self.zone_layers else []
         self.json = {
             "meta": json.dumps(self._meta(fields), ensure_ascii=False).encode("utf-8"),
             "fields": features(fields, FIELD_COLUMNS, decimals=4),            # 2 decimals would lose about 10 ha in total
             "contracts": features(contracts, {
                 "id": "contract_uid", "st": "status", "pct": "cultivated_pct", "ha": "area_in_run_ha", "got": "cultivated_ha",
-                "a": "run_area", "y": "year", "s": "season", "seen": "seen_pct", "n": "nahia", "holder": "holder_name", "sample": "is_sample", "cn": "contract_no", "fn": "farmer_no", "fno": "file_no", "ifz": "ifraz", "div": "division", "ct": "contract_type", "par": "parcel_no", "sec": "sector_no", "secn": "sector_name", "dec": "declared_dunum"}),
+                "a": "run_area", "y": "year", "s": "season", "seen": "seen_pct", "nv": "ndvi_med", "sv": "savi_med", "n": "nahia", "holder": "holder_name", "sample": "is_sample", "cn": "contract_no", "fn": "farmer_no", "fno": "file_no", "ifz": "ifraz", "div": "division", "ct": "contract_type", "mom": "mother_name", "par": "parcel_no", "sec": "sector_no", "secn": "sector_name", "dec": "declared_dunum",
+                "oid": "official_id", "pth": "season_path", "pmiss": "path_missing", "zp": "zone_project", "zs": "zone_sector", **{e["key"]: e["key"] for e in self.extra}}),
+            "zones": features(Z_all, {"name": "name", "code": "code", "kind": "kind"}) if len(Z_all) else b'{"type":"FeatureCollection","features":[]}',
             "nahiyas": features(nahiyas.to_crs(32638), {"name": "adm3_name", "ar": "adm3_name1", "q": "adm2_name"}),
             "qadaas": features(qadaas.to_crs(32638), {"name": "adm2_name", "ar": "adm2_name1"}),
             "river": features(river.to_crs(32638), {"name": "name"}),
@@ -158,6 +176,8 @@ class Data:
             "made": self.manifest["made"],
             "sample_names": self.manifest["sample_names"],
             "has_contracts": bool(self.manifest["contracts_file"]),
+            "extra": self.extra,
+            "zones": {kind: sorted(set(part["name"])) for kind, part in self.zone_layers.items()},
             "min_field_ha": self.manifest["min_field_ha"],
             "runs": [self._run_meta(r, fields[fields.run == r["run"]]) for r in self.manifest["runs"]],
             "places": sorted(places, key=lambda p: (p["qadaa_ar"], p["nahia_ar"])),
