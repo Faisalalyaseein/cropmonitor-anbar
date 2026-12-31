@@ -195,7 +195,8 @@ function title() {                              // the name follows the chosen y
   $('#odd').textContent = isEarly($('#season').value)
     ? 'أولي: خضرة جديدة طلعت بعد تشرين الثاني، لموسم السنة الجاية. ما تگول شنو المحصول، و«ما بيّن بعد» مو معناها ما انزرع. ما متحققة ميدانياً.'
     : 'تحليل بتواريخ غير الموسم: العتبات مضبوطة لنيسان، فأرقامه للمقارنة مو حصر للمزروع';
-  const t = `الواقع الزراعي في الأنبار، ${$('#season').selectedOptions[0].text} ${$('#year').value}`;
+  syncStages();
+  const t = `الواقع الزراعي في الأنبار، ${periodTitle()}`;
   $('#title').textContent = t; document.title = t;
   const dates = seasonRuns().flatMap(r => [r.image_start, r.image_end]).sort();
   $('#sub').innerHTML = 'المساحات المزروعة من صور الأقمار الصناعية' +
@@ -368,7 +369,7 @@ async function start() {
   $('#sample').hidden = meta.has_contracts;
   if (!meta.has_contracts) {                        // nothing about contracts is known: say so and take those controls away
     document.body.classList.add('nocontracts');
-    $('#sample').textContent = 'ماكو ملف عقود: داخل العقود وخارجها وحالتها ما محسوبة. أضفه من QGIS: زر «ملف العقود»';
+    $('#sample').textContent = 'ماكو ملف عقود: داخل العقود وخارجها وحالتها ما محسوبة. أضفه من QGIS: تبويب التشغيل، الخطوة ٣ «العقود والطبقات»';
   }
   for (const kind of ['tc', 'ndvi']) $(`[data-img=${kind}]`).disabled = !meta.runs.some(r => kind === 'tc' ? r.truecolor : r.ndvi);
   title(); legend();
@@ -410,7 +411,7 @@ async function start() {
     hidden.clear(); if (what === 'hide') MODES[mode].cats.forEach(k => hidden.add(k[0]));
     legend(); render();
   });
-  labelEvents(); drawEvents(); areaEvents();
+  labelEvents(); drawEvents(); areaEvents(); stageEvents();
   const periodChanged = () => {
     periodChoices(); title(); legend(); sectionOptions(); closeCard(); if (tool) setTool('');
     Object.values(pictures).forEach(l => l.redraw()); imageDates();

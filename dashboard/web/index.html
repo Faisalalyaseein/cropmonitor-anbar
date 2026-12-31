@@ -26,11 +26,19 @@
  <button id="colbtn" hidden title="أي عمود بملف العقود يعني شنو">⚙ ربط الأعمدة</button>
  <button id="handover" hidden title="صدّر أو استورد اللي انكتب على الجهاز">🔁 تسليم</button>
  <span class="seg" id="mode" role="group" aria-label="الوضع"><button data-mode="" class="on" title="تصفح وبحث وطباعة">عرض</button><button data-mode="work" title="تصنيف الحقول وتعديلها وإدخال الأسماء">شغل</button></span>
- <select id="year" aria-label="السنة"></select>
- <select id="season" aria-label="الموسم"><option value="winter">الموسم الشتوي</option><option value="summer">الموسم الصيفي</option></select>
+ 
  <span class="who" hidden><button id="me" aria-haspopup="true"></button>
   <span id="me-menu" hidden><span id="me-role" class="note"></span><a href="login.html#password">تغيير كلمة السر</a><button id="signout">خروج</button></span></span>
 </header>
+<div id="periodbar">
+ <b>الفترة</b>
+ <select id="year" hidden></select>
+ <select id="syear" aria-label="سنة الموسم" title="سنة الحصاد: موسم 2027 الشتوي يبدي بتشرين الثاني 2026"></select>
+ <span class="seg" id="skind" role="group" aria-label="الموسم"><button data-k="winter">شتوي</button><button data-k="summer">صيفي</button></span>
+ <select id="stage" aria-label="مرحلة الموسم" title="مرحلة الموسم: طلوع مبكر، وسط الموسم، النهائي"></select>
+ <select id="season" hidden><option value="winter">الموسم الشتوي</option><option value="summer">الموسم الصيفي</option></select>
+ <span class="hint">اختار الموسم والمرحلة. المطفية ما إلها تحليل بعد.</span>
+</div>
 <div id="hand" hidden></div>
 <div id="visit" hidden></div>
 <div id="filters">
@@ -123,6 +131,7 @@
 <script src="handover.js"></script>
 <script src="field.js"></script>
 <script src="columns.js"></script>
+<script src="stages.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

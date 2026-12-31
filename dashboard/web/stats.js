@@ -182,7 +182,7 @@ const CREDIT = 'طُوّرت هذه المنصة ضمن مشروع <bdi>Improvin
 function renderStats() {
   const page = $('#stats');
   if (!seasonRuns().length) {
-    page.innerHTML = `<div class="box lone">ما أكو نتائج لهاي الفترة (${esc($('#season').selectedOptions[0].text)} ${esc($('#year').value)}). تظهر هنا بعد تشغيل CropMonitor لهاي الفترة وتحديث البيانات.</div>`;
+    page.innerHTML = `<div class="box lone">ما أكو نتائج لهاي الفترة (${esc(periodTitle())}). تظهر هنا بعد تشغيل CropMonitor لهاي الفترة وتحديث البيانات.</div>`;
     return;
   }
   const everywhere = fields.filter(f => passes(f, {anyPlace: true, view: true}));

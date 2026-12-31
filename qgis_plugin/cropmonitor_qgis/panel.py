@@ -8,17 +8,17 @@ from html import escape
 
 from qgis.core import Qgis, QgsMapLayerProxyModel, QgsProject, QgsProviderRegistry, QgsSettings, QgsVectorLayer
 from qgis.gui import QgsFieldComboBox, QgsMapLayerComboBox
-from qgis.PyQt.QtCore import QDate, QSize, Qt, QTimer, QUrl, pyqtSignal
+from qgis.PyQt.QtCore import QDate, QEvent, QSize, Qt, QTimer, QUrl, pyqtSignal
 from qgis.PyQt.QtGui import QDesktopServices, QGuiApplication
-from qgis.PyQt.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDateEdit, QDialog, QDockWidget, QFileDialog, QFrame, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+from qgis.PyQt.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDateEdit, QDialog, QDockWidget, QFileDialog, QFrame, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
                                  QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy, QStackedWidget, QTabWidget,
                                  QTextBrowser, QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 
-from . import env_manager, paths, preflight, results
+from . import env_manager, paths, preflight, results, stages
 from .dashboard_link import (FROM_RUNS, DashboardLink, code_root, contract_layers, contracts_spec, find_contracts_layer,
                              link_summary, mapping_file, saved_layer, saved_link, saved_zones)
 from .i18n import LANGS, TEXT, lang, set_lang, t
-from .runner import EXTRA_GROUPS, Job, build_config, farms_touch_area
+from .runner import EXTRA_GROUPS, Job, build_config, farms_touch_area, safe
 
 MIN_QGIS = 33400
 VIEWER_ESRI = "https://livingatlas.arcgis.com/sentinel2explorer/"      # Esri Sentinel-2 Explorer
@@ -139,6 +139,28 @@ class AreaPicker(QPushButton):
         self.changed.emit()
 
 
+PRIMARY = ("QPushButton{background:#334155;color:white;font-weight:bold;padding:7px 10px;border:none;border-radius:4px;}"
+           "QPushButton:hover{background:#475569;} QPushButton:disabled{background:#94A3B8;}")
+
+
+def has_run(results_dir, names, first):
+    """A finished run of the same names whose window starts in `first`'s month."""
+    head = f"{safe('+'.join(names))}_{first.year}-{first.month:02d}-"
+    try:
+        found = os.listdir(results_dir)
+    except OSError:
+        return False
+    return any(n.startswith(head) and os.path.isfile(os.path.join(results_dir, n, "run_summary.json")) for n in found)
+
+
+class _StopButton(QPushButton):
+    """Out of sight until there is something to stop."""
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QEvent.Type.EnabledChange:
+            self.setVisible(self.isEnabled())
+
+
 class _Scroll(QScrollArea):
     """A scroll area that asks for a modest size, so the dock never grows taller than the screen (the content scrolls instead)."""
     def sizeHint(self): return QSize(400, 560)
@@ -169,7 +191,13 @@ class Panel(QDockWidget):
         self.cmb_lang.currentIndexChanged.connect(self._lang_changed)
         self.btn_env = QPushButton(); self.btn_env.clicked.connect(self.install)
         self.btn_diag = QPushButton(); self.btn_diag.clicked.connect(self.diagnose)
-        top.addWidget(self.lbl_lang); top.addWidget(self.cmb_lang, 1); top.addWidget(self.btn_env); top.addWidget(self.btn_diag); lay.addLayout(top)
+        self.btn_maint = QToolButton(); self.btn_maint.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        mm = QMenu(self.btn_maint); self.btn_maint.setMenu(mm)
+        self.act_diag = mm.addAction(""); self.act_diag.triggered.connect(self.diagnose)
+        self.act_env = mm.addAction(""); self.act_env.triggered.connect(self.install)
+        mm.aboutToShow.connect(lambda: self.act_env.setEnabled(self.btn_env.isEnabled()))
+        top.addWidget(self.lbl_lang); top.addWidget(self.cmb_lang, 1); top.addWidget(self.btn_env); top.addWidget(self.btn_maint); lay.addLayout(top)
+        self.btn_diag.hide()
         self.lbl_env = QLabel(); self.lbl_env.setStyleSheet("color:gray;"); self.lbl_env.setWordWrap(True); lay.addWidget(self.lbl_env)
         row = QHBoxLayout(); self.lbl_inst = QLabel(); self.lbl_inst.setWordWrap(True); self.lbl_inst.setVisible(False)
         self.btn_inst_cancel = QPushButton(); self.btn_inst_cancel.setVisible(False); self.btn_inst_cancel.clicked.connect(self._cancel_install)
@@ -185,11 +213,12 @@ class Panel(QDockWidget):
         sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded); sc.setWidget(root)
         # the action bar stays at the bottom, outside the scroll area, so Check plan / Run / Stop and the progress are always in view
         self.bottom = QWidget(); bl = QVBoxLayout(self.bottom); bl.setContentsMargins(6, 4, 6, 2)
-        b = QHBoxLayout(); self.btn_plan = QPushButton(); self.btn_run = QPushButton(); self.btn_stop = QPushButton()
+        self.lbl_will = QLabel(); self.lbl_will.setWordWrap(True); bl.addWidget(self.lbl_will)
+        b = QHBoxLayout(); self.btn_plan = QPushButton(); self.btn_run = QPushButton(); self.btn_stop = _StopButton()
+        self.btn_run.setStyleSheet(PRIMARY)
         self.btn_plan.clicked.connect(self.check_plan); self.btn_run.clicked.connect(self.run); self.btn_stop.clicked.connect(self.stop)
-        self.btn_stop.setEnabled(False)
-        for x in (self.btn_plan, self.btn_run, self.btn_stop):
-            b.addWidget(x)
+        self.btn_stop.setEnabled(False); self.btn_stop.hide()
+        b.addWidget(self.btn_run, 3); b.addWidget(self.btn_plan, 1); b.addWidget(self.btn_stop, 1)
         bl.addLayout(b)
         self.bar = QProgressBar(); self.bar.setValue(0); self.bar.setMaximumHeight(16); bl.addWidget(self.bar)
         self.lbl_now = QLabel(); self.lbl_now.setStyleSheet("color:gray;"); self.lbl_now.setWordWrap(True); self.lbl_now.hide(); bl.addWidget(self.lbl_now)
@@ -213,35 +242,6 @@ class Panel(QDockWidget):
 
     def _run_tab(self):
         w = QWidget(); lay = QVBoxLayout(w)
-        self.g_farms = QGroupBox(); box = QVBoxLayout(self.g_farms)
-        self.chk_contracts = QCheckBox(); box.addWidget(self.chk_contracts)
-        self.w_contracts = QWidget(); fm = QVBoxLayout(self.w_contracts); fm.setContentsMargins(0, 0, 0, 0); box.addWidget(self.w_contracts)
-        self.lbl_farms_hint = QLabel(); self.lbl_farms_hint.setStyleSheet("color:gray;"); self.lbl_farms_hint.setWordWrap(True); fm.addWidget(self.lbl_farms_hint)
-        self.lbl_farm_layer = QLabel(); fm.addWidget(self.lbl_farm_layer)
-        fr = QHBoxLayout(); self.cmb_farms = QgsMapLayerComboBox(); self.cmb_farms.setFilters(POLYGON_FILTER); self.cmb_farms.setAllowEmptyLayer(True)
-        self.cmb_farms.setCurrentIndex(0)
-        self.btn_farm_file = QPushButton(); self.btn_farm_file.clicked.connect(self.add_farm_file)
-        fr.addWidget(self.cmb_farms, 1); fr.addWidget(self.btn_farm_file); fm.addLayout(fr)
-        self.lbl_farm_field = QLabel(); self.cmb_farm_field = QgsFieldComboBox(); self.cmb_farm_field.setAllowEmptyFieldName(True)
-        self.cmb_farms.layerChanged.connect(self.cmb_farm_field.setLayer)
-        fm.addWidget(self.lbl_farm_field); fm.addWidget(self.cmb_farm_field)
-        lr = QHBoxLayout(); self.btn_link = QPushButton(); self.btn_unlink = QPushButton()
-        self.btn_link.clicked.connect(self.save_contracts); self.btn_unlink.clicked.connect(self.forget_contracts)
-        lr.addWidget(self.btn_link, 1); lr.addWidget(self.btn_unlink); fm.addLayout(lr)
-        self.lbl_link = QLabel(); self.lbl_link.setWordWrap(True); fm.addWidget(self.lbl_link)
-        self.lbl_map = QLabel(); self.lbl_map.setWordWrap(True); self.lbl_map.setTextFormat(Qt.TextFormat.RichText); fm.addWidget(self.lbl_map)
-        self.cmb_farms.layerChanged.connect(lambda *_: self.show_link())
-        self.cmb_farms.activated.connect(lambda _i: QTimer.singleShot(0, self._link_if_new))   # picked by hand
-        lay.addWidget(self.g_farms)
-        self.g_zones = QGroupBox(); zb = QVBoxLayout(self.g_zones); self.zone_rows = {}
-        for kind in ("project", "sector"):
-            row = QHBoxLayout(); label = QLabel(); label.setWordWrap(True)
-            choose, drop = QPushButton(), QPushButton()
-            choose.clicked.connect(lambda _c, k=kind: self.dashboard.link_zone(k))
-            drop.clicked.connect(lambda _c, k=kind: self.dashboard.forget_zone(k))
-            row.addWidget(label, 1); row.addWidget(choose); row.addWidget(drop); zb.addLayout(row)
-            self.zone_rows[kind] = (label, choose, drop)
-        lay.addWidget(self.g_zones)
         self.g_area = QGroupBox(); a = QVBoxLayout(self.g_area)
         r = QHBoxLayout(); self.rb = {k: QRadioButton() for k in ("nahia", "qadaa", "layer")}
         for k, b in self.rb.items():
@@ -264,12 +264,19 @@ class Panel(QDockWidget):
         self.lbl_year = QLabel(); self.cmb_year = QComboBox()
         sv.addWidget(self.lbl_season_type); sv.addWidget(self.cmb_season); yv.addWidget(self.lbl_year); yv.addWidget(self.cmb_year)
         sr.addLayout(sv, 3); sr.addLayout(yv, 1); s.addLayout(sr)
+        self.bg_stage = QButtonGroup(self); self.rb_stage = {k: QRadioButton() for k in stages.ORDER["winter"]}
+        for b in self.rb_stage.values():
+            s.addWidget(b); self.bg_stage.addButton(b)
+        self.rb_stage["final"].setChecked(True)
+        self.lbl_season_hint = QLabel(); self.lbl_season_hint.setStyleSheet("color:gray;"); self.lbl_season_hint.setWordWrap(True); s.addWidget(self.lbl_season_hint)
+        self.w_base = QWidget(); wb = QHBoxLayout(self.w_base); wb.setContentsMargins(0, 0, 0, 0)
+        self.lbl_base = QLabel(); self.lbl_base.setWordWrap(True); self.btn_base = QPushButton(); self.btn_base.clicked.connect(lambda: self.rb_stage["base"].setChecked(True))
+        wb.addWidget(self.lbl_base, 1); wb.addWidget(self.btn_base); s.addWidget(self.w_base); self.w_base.hide()
         d = QHBoxLayout(); self.lbl_from = QLabel(); self.lbl_to = QLabel()
         self.de_start = QDateEdit(); self.de_end = QDateEdit()
         for de in (self.de_start, self.de_end):
             de.setCalendarPopup(True); de.setDisplayFormat("yyyy-MM-dd"); de.setDateRange(QDate(FIRST_YEAR, 1, 1), self._qtoday())      # no future, nothing before 2017
         d.addWidget(self.lbl_from); d.addWidget(self.de_start); d.addWidget(self.lbl_to); d.addWidget(self.de_end); s.addLayout(d)
-        self.lbl_season_hint = QLabel(); self.lbl_season_hint.setStyleSheet("color:gray;"); self.lbl_season_hint.setWordWrap(True); s.addWidget(self.lbl_season_hint)
         vr = QHBoxLayout()
         self.btn_avail = QPushButton(); self.btn_avail.clicked.connect(self.check_availability)
         self.btn_viewer = QToolButton(); self.btn_viewer.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup); self.btn_viewer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -277,9 +284,40 @@ class Panel(QDockWidget):
         self.act_esri = self.mn_viewer.addAction(""); self.act_esri.triggered.connect(lambda: self._open_viewer(VIEWER_ESRI))
         self.act_eo = self.mn_viewer.addAction(""); self.act_eo.triggered.connect(lambda: self._open_viewer(VIEWER_EO))
         vr.addWidget(self.btn_avail, 1); vr.addWidget(self.btn_viewer, 1); s.addLayout(vr)
-        self.chk_jan = WrapCheck(); s.addWidget(self.chk_jan); lay.addWidget(self.g_season)
+        self.chk_jan = WrapCheck(); lay.addWidget(self.g_season)
+        self.g_farms = QGroupBox(); box = QVBoxLayout(self.g_farms)
+        self.chk_contracts = QCheckBox(); box.addWidget(self.chk_contracts)
+        self.w_contracts = QWidget(); fm = QVBoxLayout(self.w_contracts); fm.setContentsMargins(0, 0, 0, 0); box.addWidget(self.w_contracts)
+        self.lbl_farms_hint = QLabel(); self.lbl_farms_hint.setStyleSheet("color:gray;"); self.lbl_farms_hint.setWordWrap(True); fm.addWidget(self.lbl_farms_hint)
+        self.lbl_farm_layer = QLabel(); fm.addWidget(self.lbl_farm_layer)
+        fr = QHBoxLayout(); self.cmb_farms = QgsMapLayerComboBox(); self.cmb_farms.setFilters(POLYGON_FILTER); self.cmb_farms.setAllowEmptyLayer(True)
+        self.cmb_farms.setCurrentIndex(0)
+        self.btn_farm_file = QPushButton(); self.btn_farm_file.clicked.connect(self.add_farm_file)
+        fr.addWidget(self.cmb_farms, 1); fr.addWidget(self.btn_farm_file); fm.addLayout(fr)
+        self.lbl_farm_field = QLabel(); self.cmb_farm_field = QgsFieldComboBox(); self.cmb_farm_field.setAllowEmptyFieldName(True)
+        self.cmb_farms.layerChanged.connect(self.cmb_farm_field.setLayer)
+        fm.addWidget(self.lbl_farm_field); fm.addWidget(self.cmb_farm_field)
+        lr = QHBoxLayout(); self.btn_link = QPushButton(); self.btn_unlink = QPushButton()
+        self.btn_link.clicked.connect(self.save_contracts); self.btn_unlink.clicked.connect(self.forget_contracts)
+        lr.addWidget(self.btn_link, 1); lr.addWidget(self.btn_unlink); fm.addLayout(lr)
+        self.lbl_link = QLabel(); self.lbl_link.setWordWrap(True); fm.addWidget(self.lbl_link)
+        self.lbl_map = QLabel(); self.lbl_map.setWordWrap(True); self.lbl_map.setTextFormat(Qt.TextFormat.RichText); fm.addWidget(self.lbl_map)
+        self.cmb_farms.layerChanged.connect(lambda *_: self.show_link())
+        self.cmb_farms.activated.connect(lambda _i: QTimer.singleShot(0, self._link_if_new))   # picked by hand
+        self.g_zones = Fold(); zb = self.g_zones.body_lay; self.zone_rows = {}
+        for kind in ("project", "sector"):
+            row = QHBoxLayout(); label = QLabel(); label.setWordWrap(True)
+            choose, drop = QPushButton(), QPushButton()
+            choose.clicked.connect(lambda _c, k=kind: self.dashboard.link_zone(k))
+            drop.clicked.connect(lambda _c, k=kind: self.dashboard.forget_zone(k))
+            row.addWidget(label, 1); row.addWidget(choose); row.addWidget(drop); zb.addLayout(row)
+            self.zone_rows[kind] = (label, choose, drop)
+        box.addWidget(self.g_zones)
+        lay.addWidget(self.g_farms)
         self._fill_years()
-        self.cmb_season.currentIndexChanged.connect(self._season_changed); self.cmb_year.currentIndexChanged.connect(self._apply_dates)
+        self.cmb_season.currentIndexChanged.connect(self._season_changed); self.cmb_year.currentIndexChanged.connect(self._year_changed)
+        for k, b in self.rb_stage.items():
+            b.toggled.connect(lambda on, k=k: on and self._stage_changed())
         self.de_start.dateChanged.connect(self._dates_edited); self.de_end.dateChanged.connect(self._dates_edited)
         self.g_opts = Fold(); op = self.g_opts.body_lay
         self.chk_quick = WrapCheck(True); self.chk_tc = WrapCheck(True)
@@ -288,6 +326,7 @@ class Panel(QDockWidget):
         self.chk_offline = WrapCheck()
         for c in (self.chk_quick, self.chk_tc):
             op.addWidget(c); c.toggled.connect(self._opts_title)
+        op.addWidget(self.chk_jan)
         op.addWidget(self.lbl_x)
         for c in self.chk_x.values():
             op.addWidget(c); c.toggled.connect(self._opts_title)
@@ -314,6 +353,9 @@ class Panel(QDockWidget):
         self._fill_names()
         for b in self.rb.values():
             b.toggled.connect(self._area_kind_changed)
+        self.picker.changed.connect(self._area_changed); self.chk_contracts.toggled.connect(self._show_will)
+        self.cmb_farms.layerChanged.connect(lambda *_: self._show_will()); self.cmb_layer.layerChanged.connect(lambda *_: self._area_changed())
+        self.ed_res.textChanged.connect(lambda *_: self._area_changed())
         return w
 
     def _fit_stack(self, *_):
@@ -335,31 +377,38 @@ class Panel(QDockWidget):
     def _results_tab(self):
         w = QWidget(); lay = QVBoxLayout(w)
         self.lbl_pick = QLabel(); lay.addWidget(self.lbl_pick)
-        self.cmb_runs = QComboBox(); self.cmb_runs.currentIndexChanged.connect(self._show_summary); lay.addWidget(self.cmb_runs)
-        r = QHBoxLayout(); self.btn_load = QPushButton(); self.btn_open = QPushButton(); self.btn_refresh = QPushButton()
-        self.btn_load.clicked.connect(self.load_selected); self.btn_open.clicked.connect(self.open_folder); self.btn_refresh.clicked.connect(self.refresh_runs)
-        for x in (self.btn_load, self.btn_open, self.btn_refresh):
-            r.addWidget(x)
-        lay.addLayout(r)
-        self.btn_report = QPushButton(); self.btn_report.clicked.connect(self.open_report)
-        self.btn_print = QPushButton(); self.btn_print.clicked.connect(self.print_map)
-        r2 = QHBoxLayout(); r2.addWidget(self.btn_report); r2.addWidget(self.btn_print); lay.addLayout(r2)
-        self.btn_farmmap = QPushButton(); self.btn_farmmap.clicked.connect(self.print_farms); lay.addWidget(self.btn_farmmap)
-        self.lbl_stale = QLabel(); self.lbl_stale.setWordWrap(True); self.lbl_stale.setStyleSheet("background:#FFF4D6;border:1px solid #E0B94A;padding:6px;"); self.lbl_stale.hide(); lay.addWidget(self.lbl_stale)
-        self.btn_update_run = QPushButton(); self.btn_update_run.clicked.connect(self.update_run); self.btn_update_run.hide(); lay.addWidget(self.btn_update_run)
-        self.g_dash = QGroupBox(); d = QVBoxLayout(self.g_dash); r3 = QHBoxLayout()
+        r = QHBoxLayout()
+        self.cmb_runs = QComboBox(); self.cmb_runs.currentIndexChanged.connect(self._show_summary)
+        self.btn_refresh = QToolButton(); self.btn_refresh.setText("\u21bb"); self.btn_refresh.clicked.connect(self.refresh_runs)
+        r.addWidget(self.cmb_runs, 1); r.addWidget(self.btn_refresh); lay.addLayout(r)
+        self.g_dash = QGroupBox(); d = QVBoxLayout(self.g_dash)
         self.dashboard = DashboardLink(self)
-        self.btn_dash = QPushButton(); self.btn_dash.clicked.connect(self.dashboard.open)
-        self.btn_dash_load = QPushButton(); self.btn_dash_load.clicked.connect(self.dashboard.load)
-        self.btn_dash_contracts = QPushButton(); self.btn_dash_contracts.clicked.connect(self.dashboard.choose_contracts)
-        r3.addWidget(self.btn_dash); r3.addWidget(self.btn_dash_load); d.addLayout(r3)
-        self.btn_dash_cols = QPushButton(); self.btn_dash_cols.clicked.connect(self.dashboard.map_columns)
-        r4 = QHBoxLayout(); r4.addWidget(self.btn_dash_contracts); r4.addWidget(self.btn_dash_cols); d.addLayout(r4)
+        self.btn_dash = QPushButton(); self.btn_dash.setStyleSheet(PRIMARY); self.btn_dash.clicked.connect(self.dashboard.open); d.addWidget(self.btn_dash)
         self.lbl_dash = QLabel(); self.lbl_dash.setWordWrap(True); self.lbl_dash.setStyleSheet("color:gray;")
         self.lbl_dash.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse); self.lbl_dash.hide(); d.addWidget(self.lbl_dash)
         lay.addWidget(self.g_dash)
+        self._hidden = QWidget(w); self._hidden.hide()          # the buttons behind the menu keep their state and their handlers
+        made = {}
+        for name, call in (("open", self.open_folder), ("report", self.open_report), ("print", self.print_map), ("farmmap", self.print_farms),
+                           ("dash_load", self.dashboard.load), ("dash_contracts", self.dashboard.choose_contracts), ("dash_cols", self.dashboard.map_columns)):
+            made[name] = QPushButton(self._hidden); made[name].clicked.connect(call); setattr(self, "btn_" + name, made[name])
+        r2 = QHBoxLayout(); self.btn_load = QPushButton(); self.btn_load.clicked.connect(self.load_selected)
+        self.btn_more = QToolButton(); self.btn_more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup); self.btn_more.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        menu = QMenu(self.btn_more); menu.setToolTipsVisible(True); self.btn_more.setMenu(menu); self._more = []
+        for name in ("report", "print", "farmmap", None, "dash_load", "dash_contracts", "dash_cols", None, "open"):
+            if name is None:
+                menu.addSeparator(); continue
+            act = menu.addAction(""); act.triggered.connect(made[name].click); self._more.append((act, made[name]))
+        menu.aboutToShow.connect(self._sync_menu)
+        r2.addWidget(self.btn_load, 1); r2.addWidget(self.btn_more, 1); lay.addLayout(r2)
+        self.lbl_stale = QLabel(); self.lbl_stale.setWordWrap(True); self.lbl_stale.setStyleSheet("background:#FFF4D6;border:1px solid #E0B94A;padding:6px;"); self.lbl_stale.hide(); lay.addWidget(self.lbl_stale)
+        self.btn_update_run = QPushButton(); self.btn_update_run.clicked.connect(self.update_run); self.btn_update_run.hide(); lay.addWidget(self.btn_update_run)
         self.txt = QTextBrowser(); self.txt.setOpenExternalLinks(True); self.txt.setMinimumHeight(220); lay.addWidget(self.txt, 1)
         return w
+
+    def _sync_menu(self):
+        for act, button in self._more:
+            act.setText(button.text()); act.setToolTip(button.toolTip()); act.setEnabled(button.isEnabled())
 
     def _help_tab(self):
         w = QWidget(); lay = QVBoxLayout(w); self.txt_help = QTextBrowser(); self.txt_help.setMinimumHeight(220); lay.addWidget(self.txt_help); return w
@@ -375,7 +424,7 @@ class Panel(QDockWidget):
         ar = lang() == "ar"
         self.setWindowTitle(t("title"))
         self.lbl_lang.setText(t("language"))
-        self.btn_diag.setText(t("diag_btn")); self.btn_diag.setToolTip(self._tip("tip_diag")); self.btn_inst_cancel.setText(t("inst_cancel"))
+        self.btn_diag.setText(t("diag_btn")); self.act_diag.setText(t("diag_btn")); self.btn_maint.setText(t("maint_btn")); self.btn_more.setText(t("more_btn")); self.btn_inst_cancel.setText(t("inst_cancel"))
         if getattr(self, "installer", None) is not None and self.lbl_inst.isVisible():
             self._show_stage(*self._inst_stage)
         self.cmb_lang.blockSignals(True); self.cmb_lang.setCurrentIndex(LANGS.index(lang())); self.cmb_lang.blockSignals(False)
@@ -398,11 +447,12 @@ class Panel(QDockWidget):
         for i, k in enumerate(("smart_off", "smart_preview", "smart_on", "smart_farms")):
             self.cmb_smart.setItemText(i, t(k))
         self.lbl_smart.setToolTip(self._tip("tip_smart")); self.cmb_smart.setToolTip(self._tip("tip_smart"))
-        self._opts_title()
-        self.cmb_season.blockSignals(True); self.cmb_season.setItemText(0, t("season_winter")); self.cmb_season.setItemText(1, t("season_summer")); self.cmb_season.blockSignals(False)
+        self._opts_title(); self.btn_base.setText(t("base_pick"))
+        self.cmb_season.blockSignals(True); self.cmb_season.setItemText(0, t("kind_winter")); self.cmb_season.setItemText(1, t("kind_summer")); self.cmb_season.blockSignals(False)
         self.chk_jan.setText(t("use_jan_summer") if self.cmb_season.currentData() == "summer" else t("use_jan"))
         self.g_farms.setTitle(t("grp_farms")); self.lbl_farms_hint.setText(t("farms_hint")); self.lbl_farm_layer.setText(t("farms_layer"))
         self.g_zones.setTitle(t("grp_zones"))
+        self._show_stages()
         for _, choose, drop in self.zone_rows.values():
             choose.setText(t("zone_choose")); drop.setText(t("zone_drop"))
         self.chk_contracts.setText(t("link_have")); self.btn_unlink.setText(t("link_forget")); self.show_link()
@@ -420,7 +470,7 @@ class Panel(QDockWidget):
         self.btn_dash_contracts.setText(t("dash_contracts")); self.btn_dash_contracts.setToolTip(self._tip("tip_dash_contracts"))
         self.btn_dash_cols.setText(t("cols_btn")); self.btn_dash_cols.setToolTip(self._tip("tip_cols"))
         self.lbl_draft.setText(t("draft_banner")); self.txt_help.setHtml(f"<div dir='{'rtl' if ar else 'ltr'}'>{t('help_text')}</div>")
-        self._env_text(); self._show_summary()
+        self._env_text(); self._show_summary(); self._show_base(); self._show_will()
         if self._status_fn:                    # the status and the current-action lines are re-written in the new language
             self.lbl_status.setText(self._status_fn())
         if self._now_fn:
@@ -445,7 +495,10 @@ class Panel(QDockWidget):
         s = QgsSettings()
         self.ed_cache.setText(s.value("cropmonitor/cache", paths.default_cache()))
         self.ed_res.setText(s.value("cropmonitor/results", paths.default_results()))
-        self._apply_dates()          # the default is the latest season that has started; the year list goes back to 2017
+        best = stages.newest("winter", self._today())          # the panel opens on the newest stage that has started
+        if best:
+            self._fill_years(); self.cmb_year.setCurrentIndex(max(self.cmb_year.findData(best[0]), 0)); self._set_stage(best[1])
+        self._apply_dates()
         self.chk_jan.setChecked(False)
 
     def _save_settings(self):
@@ -472,7 +525,7 @@ class Panel(QDockWidget):
         self._fill_years()
         if not self._custom_dates:
             self._apply_dates()
-        self._update_hint()
+        self._show_stages()
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -481,48 +534,130 @@ class Panel(QDockWidget):
         if not self._offered:
             QTimer.singleShot(1500, self.offer_install)       # after the panel is on screen, so the question does not hide behind it
 
+    def _season(self):
+        return "summer" if self.cmb_season.currentData() == "summer" else "winter"
+
+    def _stage(self):
+        return next((k for k, b in self.rb_stage.items() if b.isChecked()), "final")
+
+    def _set_stage(self, stage):
+        button = self.rb_stage[stage]
+        button.blockSignals(True); button.setChecked(True); button.blockSignals(False)
+
     def _update_hint(self):
-        """The season hint, plus a note when the season is still running (images exist only up to today)."""
-        txt = t("season_hint")
-        summer = self.cmb_season.currentData() == "summer"
-        y = self.cmb_year.currentData()
-        if y:
-            full_end = QDate(y, 7, 31) if summer else QDate(y, 4, 30)
-            if full_end > self._qtoday():
-                txt += "\n" + t("season_partial", d=self._qtoday().toString("yyyy-MM-dd"))
+        """One line on what the chosen stage gives, and a note when its images are not all there yet."""
+        season, stage, y = self._season(), self._stage(), self.cmb_year.currentData()
+        txt = t("hint_" + ("summer" if season == "summer" and stage == "final" else stage))
+        if y and stage != "custom" and stages.window(season, stage, y)[1] > self._today():
+            txt += "\n" + t("season_partial", d=self._qtoday().toString("yyyy-MM-dd"))
         self.lbl_season_hint.setText(txt)
 
+    def _show_stages(self):
+        """The stages of the chosen season and year; one that has not started yet says from when it can be run."""
+        season, y = self._season(), self.cmb_year.currentData()
+        if not y:
+            return
+        for k, b in self.rb_stage.items():
+            offered = k in stages.ORDER[season]
+            b.setVisible(offered)
+            if not offered:
+                continue
+            key = "stage_" + ("summer" if season == "summer" and k == "final" else k)
+            a = None if k == "custom" else stages.window(season, k, y)[0]
+            text = t(key, y=a.year) if a else t(key)
+            ok = stages.available(season, k, y, self._today())
+            b.setText(text if ok else text + t("stage_later", d=a.isoformat())); b.setEnabled(ok)
+        self._update_hint()
+
+    def _show_base(self):
+        """December and February are read against November of the same place: say whether that analysis is there."""
+        y, stage = self.cmb_year.currentData(), self._stage()
+        need = bool(y) and self._season() == "winter" and stage in stages.NEEDS_BASE and self._kind() != "layer" and bool(self.picker.names())
+        self.w_base.setVisible(need)
+        if not need:
+            return
+        first = stages.window("winter", "base", y)[0]
+        found = has_run(self.ed_res.text().strip(), self.picker.names(), first)
+        self.lbl_base.setText(t("base_ok") if found else t("base_missing", y=first.year))
+        self.lbl_base.setStyleSheet("color:#15803D;" if found else "color:#B45309;")
+        self.btn_base.setVisible(not found)
+
+    def _show_will(self, *_):
+        """What pressing Run will do, in one line, and a warning when the contracts layer lies somewhere else."""
+        if not hasattr(self, "lbl_will"):
+            return
+        kind = self._kind()
+        names = [self.cmb_layer.currentLayer().name()] if kind == "layer" and self.cmb_layer.currentLayer() else (self.picker.names() if kind != "layer" else [])
+        if not names:
+            self.lbl_will.setStyleSheet("color:#B45309;"); self.lbl_will.setText(t("will_no_area")); return
+        fl = self.cmb_farms.currentLayer() if self.chk_contracts.isChecked() else None
+        outside = False
+        if fl is not None and kind != "layer":
+            try:
+                outside = not farms_touch_area({"kind": kind, "names": names, "farm_layer": fl})
+            except Exception:                        # a broken layer is reported when the run is checked
+                outside = False
+        text = t("will", area=", ".join(names[:2]) + (" ..." if len(names) > 2 else ""), a=self.de_start.date().toString("yyyy-MM-dd"),
+                 b=self.de_end.date().toString("yyyy-MM-dd"), c=t("will_contracts" if fl is not None else "will_no_contracts"))
+        if outside:
+            text += "\n" + t("will_outside")
+        self.lbl_will.setStyleSheet("color:#B45309;" if outside else "color:#334155;"); self.lbl_will.setText(text)
+
+    def _area_changed(self, *_):
+        self._show_base(); self._show_will()
+
+    def _stage_changed(self):
+        if self._stage() != "custom":
+            self._apply_dates()
+        else:
+            self._custom_dates = True
+        self._update_hint(); self._show_base(); self._show_will()
+
+    def _year_changed(self, *_):
+        y = self.cmb_year.currentData()
+        if y and self._stage() != "custom" and not stages.available(self._season(), self._stage(), y, self._today()):
+            best = stages.newest(self._season(), self._today(), y)
+            if best:
+                self._set_stage(best[1])
+        self._apply_dates(); self._show_stages(); self._show_base(); self._show_will()
+
     def _fill_years(self):
-        """Years from the current one (or the previous one while this year's season has not started) back to 2017. Never the future."""
-        today = self._today(); summer = self.cmb_season.currentData() == "summer"
-        last = today.year if dt.date(today.year, 7 if summer else 4, 1) <= today else today.year - 1
-        cur = self.cmb_year.currentData(); on_latest = self.cmb_year.currentIndex() <= 0      # still on the newest year: keep following it
+        """Harvest years with something to analyse, back to 2017. A year appears in November, when its season opens."""
+        today, season = self._today(), self._season()
+        cur = self.cmb_year.currentData()
         self.cmb_year.blockSignals(True); self.cmb_year.clear()
-        for y in range(last, FIRST_YEAR - 1, -1):
+        for y in stages.years(season, today, FIRST_YEAR):
             self.cmb_year.addItem(str(y), y)
-        self.cmb_year.setCurrentIndex(0 if on_latest or not cur else max(self.cmb_year.findData(cur), 0))
+        best = stages.newest(season, today)
+        self.cmb_year.setCurrentIndex(max(self.cmb_year.findData(cur if cur else (best[0] if best else None)), 0))
         self.cmb_year.blockSignals(False)
 
     def _apply_dates(self, *_):
-        summer = self.cmb_season.currentData() == "summer"
-        y = self.cmb_year.currentData()
-        a, b = ((7, 1), (7, 31)) if summer else ((4, 1), (4, 30))
-        end = min(QDate(y, *b), self._qtoday())
-        self._applying = True
-        try:
-            self.de_start.setDate(QDate(y, *a)); self.de_end.setDate(end)
-        finally:
-            self._applying = False
-        self._custom_dates = False
+        stage, y = self._stage(), self.cmb_year.currentData()
+        if stage != "custom" and y:
+            a, b = stages.window(self._season(), stage, y)
+            end = min(b, self._today())
+            self._applying = True
+            try:
+                self.de_start.setDate(QDate(a.year, a.month, a.day)); self.de_end.setDate(QDate(end.year, end.month, end.day))
+            finally:
+                self._applying = False
+            self._custom_dates = False
         self._update_hint()
 
     def _dates_edited(self, *_):
         if not self._applying:
             self._custom_dates = True
+            self._set_stage("custom")
+            self._update_hint(); self._show_base()
+        self._show_will()
 
     def _season_changed(self, *_):
-        summer = self.cmb_season.currentData() == "summer"
-        self._fill_years(); self._apply_dates()
+        summer = self._season() == "summer"
+        self._fill_years()
+        best = stages.newest(self._season(), self._today(), self.cmb_year.currentData())
+        self._set_stage(best[1] if best else "final")
+        self._apply_dates(); self._show_stages(); self._show_base(); self._show_will()
         self.chk_jan.setChecked(summer); self.chk_jan.setEnabled(not summer)
         self.chk_jan.setText(t("use_jan_summer") if summer else t("use_jan"))
 
@@ -535,6 +670,7 @@ class Panel(QDockWidget):
         self.stack.setCurrentIndex(1 if k == "layer" else 0)
         if k != "layer":
             self._fill_names()
+        self._area_changed()
 
     def _fill_names(self):
         k = self._kind() if hasattr(self, "rb") else "nahia"
@@ -710,11 +846,15 @@ class Panel(QDockWidget):
         if not hasattr(self, "env_ok"):
             return
         if self._env_old:
-            self.lbl_env.setText(t("env_old_qgis", v=Qgis.QGIS_VERSION)); return
+            self.lbl_env.setText(t("env_old_qgis", v=Qgis.QGIS_VERSION)); self.lbl_env.show(); self.btn_env.hide(); return
         stale = getattr(self, "_env_stale", False)
         self.lbl_env.setText(t("env_stale", v=self._env_v, b=self._env_b) if stale else (t("env_ok", v=self._env_v) if self._env_v else t("env_missing")))
         self.lbl_env.setStyleSheet("color:gray;" if (self._env_v and not stale) else "color:#B91C1C;font-weight:bold;")
         self.btn_env.setText(t("env_update") if stale else (t("env_repair") if self._env_v else t("env_install")))
+        self.act_env.setText(self.btn_env.text())
+        needed = stale or not self._env_v
+        self.btn_env.setVisible(needed); self.lbl_env.setVisible(needed)
+        self.btn_maint.setToolTip(self.lbl_env.text())
 
     def install(self):
         self.log.appendPlainText(t("env_installing"))
@@ -824,7 +964,7 @@ class Panel(QDockWidget):
         if self.de_end.date() <= self.de_start.date():
             raise ValueError(t("bad_dates"))
         summer = self.cmb_season.currentData() == "summer"
-        spec = {"season": "summer" if summer else "winter", "quick": self.chk_quick.isChecked(), "truecolor": self.chk_tc.isChecked(), "extra_groups": [g for g, c in self.chk_x.items() if c.isChecked()], "offline": self.chk_offline.isChecked(), "smart": self.cmb_smart.currentData(), "kind": k, "start": self.de_start.date().toString("yyyy-MM-dd"), "end": self.de_end.date().toString("yyyy-MM-dd"), "jan": summer or self.chk_jan.isChecked(),
+        spec = {"season": "summer" if summer else "winter", "quick": self.chk_quick.isChecked(), "truecolor": self.chk_tc.isChecked(), "extra_groups": [g for g, c in self.chk_x.items() if c.isChecked()], "offline": self.chk_offline.isChecked(), "smart": self.cmb_smart.currentData(), "kind": k, "start": self.de_start.date().toString("yyyy-MM-dd"), "end": self.de_end.date().toString("yyyy-MM-dd"), "jan": summer or (self.chk_jan.isChecked() and self._stage() in ("final", "custom")),
                 "cache_dir": self.ed_cache.text().strip(), "results_dir": self.ed_res.text().strip()}
         if k == "layer":
             lyr = self.cmb_layer.currentLayer()

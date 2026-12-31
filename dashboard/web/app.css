@@ -351,3 +351,10 @@ button.danger{color:#C62828;border-color:#C62828}
 #colmap .xrow{display:flex;gap:8px;margin:4px 0}
 #colmap .xrow input{flex:1;border:1px solid var(--line);border-radius:8px;padding:4px 8px}
 #colmap .bad{color:#B45309}
+
+/* the period: season, winter or summer, stage */
+#periodbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:5px 14px;background:#ECEFF1;border-bottom:1px solid var(--line)}
+#periodbar b{color:var(--slate)}#periodbar .hint{color:var(--muted);font-size:11.5px}#periodbar select{padding:4px 8px}
+#skind{display:inline-flex}#skind button{padding:4px 14px}#skind button.on{background:var(--slate);color:#fff;border-color:var(--slate);font-weight:700}#skind button:disabled{opacity:.4;cursor:default}
+#stage{min-width:280px}
+@media (max-width:700px){#periodbar{padding:4px 10px}#periodbar .hint{display:none}#stage{min-width:0;flex:1}}

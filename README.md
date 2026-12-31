@@ -2,13 +2,14 @@
 
 QGIS plugin and Python tool that maps cultivated land and centre-pivot irrigation circles from free Sentinel-2 images, for the Directorate of Agriculture and the Governorate of Anbar (Iraq). It runs on your own computer; the images and results stay there.
 
-**Status: draft (v0.8.23, experimental).** All thresholds are assumptions and no accuracy figure exists yet. Use the numbers to plan field checks, not as final statistics.
+**Status: draft (v0.8.24, experimental).** All thresholds are assumptions and no accuracy figure exists yet. Use the numbers to plan field checks, not as final statistics.
 
 ## What it gives you
 - Cultivated area (winter crops, April; summer crops are experimental) per nahia or qadaa or any polygon layer.
 - Detected pivot circles (confirmed and probable) and review flags (near water, reed, wadi, evergreen).
 - Optional: pivots per farm for a farms/contracts layer (kept on your computer, never uploaded).
 - An HTML report and an A4 map (PDF) per run. Arabic and English interface.
+- The Run tab works in three steps: the area, the harvest year and the stage (April final, late February, December, November as the comparison, or your own dates), then the optional contracts layer. The dashboard has the same year, season and stage choice under its title.
 - Before a run: one click checks images, blocks and disk space; after it: how many farms were not seen.
 - Your contracts layer is linked once on the Run tab: you say which column means what (holder, numbers, sector, parcel and your own extra fields). Optional polygon layers of irrigation projects and sectors give a filter and totals per place.
 - Early emergence (preliminary): a December to early March analysis against the November one shows ground that has turned green. With the April analysis each contract also gets a season path. Neither is verified in the field.
@@ -21,13 +22,13 @@ QGIS plugin and Python tool that maps cultivated land and centre-pivot irrigatio
 3. Tick "Show also experimental plugins", then search "CropMonitor Anbar" and install.
 
 **Option 2: from a ZIP**
-1. Download `cropmonitor_qgis_0.8.23.zip` from [Releases](https://github.com/Faisalalyaseein/cropmonitor-anbar/releases/latest).
+1. Download `cropmonitor_qgis_0.8.24.zip` from [Releases](https://github.com/Faisalalyaseein/cropmonitor-anbar/releases/latest).
 2. QGIS > Plugins > Manage and Install Plugins > Install from ZIP.
 
 On first run press **Install components** (internet, about 5 to 10 minutes, once per computer).
 
 ## User guide (Arabic)
-- Short illustrated guide (start here): `docs/CropMonitor_UserGuide_ar_301226_v7.pdf` (also `.docx`). Its screenshots use invented contracts and names.
+- Short illustrated guide (start here): `docs/CropMonitor_UserGuide_ar_301226_v7.pdf` (also `.docx`). Its screenshots use invented contracts and names, and still show the plugin panel and the dashboard header of 0.8.23; 0.8.24 rearranged both.
 - Full guide (options, indices, file structure): `docs/CropMonitor_UserGuide_ar_231226_v5.pdf` (also `.docx`).
 
 ## The dashboard
