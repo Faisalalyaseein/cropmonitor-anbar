@@ -28,7 +28,7 @@ QGIS plugin and Python tool that maps cultivated land and centre-pivot irrigatio
 On first run press **Install components** (internet, about 5 to 10 minutes, once per computer).
 
 ## User guide (Arabic)
-- Short illustrated guide (start here): `docs/CropMonitor_UserGuide_ar_301226_v7.pdf` (also `.docx`). Its screenshots use invented contracts and names, and still show the plugin panel and the dashboard header of 0.8.23; 0.8.24 rearranged both.
+- Short illustrated guide (start here): `docs/CropMonitor_UserGuide_ar_311226_v8.pdf` (also `.docx`), for 0.8.24. Its screenshots use invented contracts and names.
 - Full guide (options, indices, file structure): `docs/CropMonitor_UserGuide_ar_231226_v5.pdf` (also `.docx`).
 
 ## The dashboard
